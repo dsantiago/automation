@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 from rich.console import Console
 from rich.table import Table
 
-from login import login
+from src.login import login
 from src.ui import abandon_dirty_form, apply_config
 
 console = Console()

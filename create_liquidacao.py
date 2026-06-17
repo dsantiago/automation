@@ -26,8 +26,8 @@ from rich.console import Console
 from rich.table import Table
 
 from create_convenio import dismiss_blocking_dialogs, wait_ready
-from extract_empenho import process_pdf
-from login import ALIAS, login
+from src.extract_empenho import process_pdf
+from src.login import ALIAS, login
 
 console = Console()
 

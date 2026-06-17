@@ -15,7 +15,7 @@ from rich.console import Console
 from rich.table import Table
 
 from create_convenio import dismiss_blocking_dialogs, fill_ui_select, wait_ready
-from login import ALIAS, login
+from src.login import ALIAS, login
 
 console = Console()
 
@@ -249,7 +249,7 @@ def process_texto(page, numero, pdf_path):
 
 
 def main() -> None:
-    from extract_pdf import process_pdf
+    from src.extract_pdf import process_pdf
     import tomllib
 
     parser = argparse.ArgumentParser(description="Link Textos to convênios")

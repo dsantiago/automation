@@ -23,7 +23,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm, IntPrompt, Prompt
 from rich.table import Table
 
-from extract_inex import find_inex_pdfs, process_pdf
+from src.extract_inex import find_inex_pdfs, process_pdf
 from src.config import load_cfg
 from src.session import run_step
 from src.steps import contratacao, homologacao, inexigibilidade, liberar, solicitacao

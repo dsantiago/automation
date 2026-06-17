@@ -115,16 +115,37 @@ No platform-specific code is used. The only requirement is Python, uv, and the P
 
 ## Project structure
 
+Entrypoints (com `argparse`, rodados via `uv run X.py`) ficam na raiz; os módulos
+de suporte (sem `argparse`) ficam em `src/`.
+
 ```
 Abilio/
-├── .env                  # Credentials (not committed)
-├── main.py               # PDF data extraction
-├── login.py              # Login + entity selection
-├── create_convenio.py    # Full automation script
-├── EMISSOES/
-│   └── 2026-03/
-│       ├── 121_2026.pdf  # TEC PDF files
-│       └── info.toml     # Dates (assinatura, inicio_vigencia, vencimento)
-├── pyproject.toml        # Python dependencies
-└── uv.lock               # Locked dependency versions
+├── .env                    # Credenciais (não commitado)
+├── inex.py                 # Entrypoint: fluxo INEX (menu guiado de 5 passos)
+├── create_convenio.py      # Entrypoint: convênios (+ helpers compartilhados)
+├── create_anexos.py        # Entrypoint: anexos de convênio
+├── create_liquidacao.py    # Entrypoint: liquidação de empenho
+├── create_inex.py          # Entrypoint/back-end: Solicitação INEX (helpers)
+├── link_texto.py           # Entrypoint: vincular textos
+├── publish_texto.py        # Entrypoint: publicar textos
+├── src/                    # Módulos de suporte (sem argparse)
+│   ├── config.py           # Cfg + load_cfg(INEX/info.toml)
+│   ├── ui.py               # Fachada: reexporta helpers de create_*/create_convenio
+│   ├── session.py          # Runner: login-once, workers, resumo rich
+│   ├── lookup.py           # Localização cross-step (solicitação/processo)
+│   ├── login.py            # Login + seleção de entidade (FCI)
+│   ├── extract_inex.py     # Extração de PDF — INEX
+│   ├── extract_pdf.py      # Extração de PDF — convênio
+│   ├── extract_empenho.py  # Extração de PDF — empenho
+│   ├── create_processo.py  # Back-end INEX: Processo (Inexigibilidade)
+│   └── steps/              # Um módulo por passo do menu
+│       ├── solicitacao.py · inexigibilidade.py · liberar.py
+│       └── homologacao.py · contratacao.py (stub)
+├── INEX/                   # Dados do fluxo INEX
+│   ├── info.toml           # Config do lote (test, emissao, códigos…)
+│   ├── solicitacoes/<caso>/INEX*EDITAL*.pdf
+│   └── globais/NNN *.pdf   # Documentos globais enviados como Textos
+├── EMISSOES/ · EMPENHOS/   # Dados dos outros fluxos (cada um com info.toml)
+├── pyproject.toml          # Dependências
+└── uv.lock                 # Versões travadas
 ```

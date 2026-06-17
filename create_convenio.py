@@ -15,8 +15,8 @@ from playwright.sync_api import sync_playwright
 from rich.console import Console
 from rich.table import Table
 
-from login import ALIAS, login
-from extract_pdf import process_pdf
+from src.login import ALIAS, login
+from src.extract_pdf import process_pdf
 
 console = Console()
 

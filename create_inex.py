@@ -26,9 +26,9 @@ from playwright.sync_api import sync_playwright
 from rich.console import Console
 from rich.table import Table
 
-from login import ALIAS, login
+from src.login import ALIAS, login
 from create_convenio import dismiss_blocking_dialogs, wait_ready as _wait_ready_impl
-from extract_inex import process_pdf, find_inex_pdfs
+from src.extract_inex import process_pdf, find_inex_pdfs
 
 console = Console()
 
@@ -632,7 +632,7 @@ def process_inex(page, data: dict, emissao: str | None, cfg: dict, resume: bool 
     """Cria a Solicitação (+libera) e, em seguida, o Processo de Compra
     (Inexigibilidade). Com resume=True, se o Processo já existir, só completa o
     que falta (liberar/publicar) em vez de recriar. Returns 'created'."""
-    import create_processo as cp  # lazy: evita import circular
+    import src.create_processo as cp  # lazy: evita import circular
 
     if resume:
         numero_field = f"{TEST_PREFIX}INEX-{data['numero_inex']}"

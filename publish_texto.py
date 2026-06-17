@@ -15,7 +15,7 @@ from playwright.sync_api import sync_playwright
 from rich.console import Console
 from rich.table import Table
 
-from login import ALIAS, login
+from src.login import ALIAS, login
 
 console = Console()
 
@@ -254,7 +254,7 @@ def process_publicacao(page, numero, pub_data):
 
 
 def main() -> None:
-    from extract_pdf import process_pdf
+    from src.extract_pdf import process_pdf
 
     parser = argparse.ArgumentParser(description="Publish Textos for convênios")
     parser.add_argument("--show", action="store_true", help="Show browser window")

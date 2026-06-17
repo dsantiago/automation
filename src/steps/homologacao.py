@@ -15,7 +15,7 @@ dá Tab.
 """
 from create_convenio import dismiss_blocking_dialogs
 from create_inex import brl_input, complemento, wait_modal, wait_modal_gone
-from create_processo import (
+from src.create_processo import (
     _click_menu_item,
     _confirm_atencao_all,
     _open_lupa,

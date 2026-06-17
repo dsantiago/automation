@@ -4,7 +4,7 @@ reimportar garante comportamento byte-idêntico (os seletores AngularJS são
 frágeis e hard-won). Na Fase B os corpos migram para cá.
 """
 import create_inex as _ci
-import create_processo as _cp
+import src.create_processo as _cp
 from create_convenio import dismiss_blocking_dialogs  # noqa: F401
 
 # --- Solicitação (create_inex) ---
@@ -33,7 +33,7 @@ from create_inex import (  # noqa: F401
 )
 
 # --- Processo / Inexigibilidade (create_processo) ---
-from create_processo import (  # noqa: F401
+from src.create_processo import (  # noqa: F401
     open_processos_table,
     open_new_inexigibilidade,
     fill_edital,
