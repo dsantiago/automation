@@ -1,0 +1,25 @@
+test = 4
+
+# Centro de custo (Passo 1). Buscado pelo código no ui-select.
+centro_custo = "0234"          # 0234 - FUNDAÇÃO CULTURAL DE ITAJAÍ
+
+# Material/Serviço de cada item (Passo 2). Buscado pelo código na lupa.
+material = "101959"            # 101959 - SERVIÇOS ARTÍSTICOS-CULTURAIS
+
+# Despesa (Passo 3). Buscada pelo código na lupa "Despesas LOA".
+despesa = "824"               # 824 - 33.33033.13.392.101.2.189.0.339000
+
+# === Etapa 2: Processo de Inexigibilidade (Gestão de Compras → Processos) ===
+# Datas (Emissão e Previsão de início) reutilizam `emissao` acima.
+
+# Edital — Responsável jurídico (advogado). Buscado pelo código na lupa.
+responsavel_juridico = "96"    # 96 - MARCELO MENDES DOLZAN
+
+tipo_entrega = "Fracionada"   
+forma_pagamento = "A prazo"
+
+# Publicar (Movimentos → Publicar): Tipo de veículo "9 - Internet" e Veículo
+# "10 - Site Prefeitura Municipal de Itajaí" são fixos; só a URL é configurável.
+url_publicacao = "https://intranet2.itajai.sc.gov.br/jornal-municipio/portal/"
+
+

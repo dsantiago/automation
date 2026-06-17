@@ -1,0 +1,16 @@
+# Test
+test = 14
+
+# Convenio
+assinatura = "31/03/2026"
+inicio_vigencia = "31/03/2026"
+vencimento = "21/12/2026"
+responsavel_juridico = "96"  # "96 - MARCELO MENDES DOLZAN"
+
+# Publicacao
+data_publicacao = "31/03/2026"
+numero_publicao = "1"
+site_url = "https://intranet2.itajai.sc.gov.br/jornal-municipio/portal/"
+
+# Despesa
+despesa_codigo = "834"

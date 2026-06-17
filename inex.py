@@ -1,0 +1,185 @@
+"""inex.py — entrada guiada do fluxo INEX (e-Publica).
+
+  uv run inex.py [--workers N] [--show] [filtro]
+
+TUI (rich) com menu de 5 passos. Após escolher, pergunta a(s) data(s) do passo
+(Enter = data de hoje), mostra um painel de confirmação e roda o passo sobre os
+INEX de INEX/solicitacoes/. Os passos são independentes — cada um localiza no
+sistema os artefatos do passo anterior por chaves determinísticas.
+
+  1 Solicitação      cria + libera a solicitação
+  2 Inexigibilidade  cria o processo (até Configurações; não libera)
+  3 Liberar Inex     libera + publica o processo
+  4 Homologação      (a implementar)
+  5 Contratação      (a implementar)
+"""
+import argparse
+from collections import namedtuple
+from datetime import date
+
+from rich import box
+from rich.console import Console
+from rich.panel import Panel
+from rich.prompt import Confirm, IntPrompt, Prompt
+from rich.table import Table
+
+from extract_inex import find_inex_pdfs, process_pdf
+from src.config import load_cfg
+from src.session import run_step
+from src.steps import contratacao, homologacao, inexigibilidade, liberar, solicitacao
+
+console = Console()
+
+# label  : nome exibido
+# module : módulo do passo (expõe process_one e, se stub, STUB=True)
+# dates  : campos de data a perguntar (padrão = hoje); chegam em dates[campo]
+# batch  : True se faz sentido rodar em lote/paralelo
+# desc   : descrição curta para o menu
+Step = namedtuple("Step", "label module dates batch desc")
+
+STEPS = {
+    "1": Step("Solicitação", solicitacao, ["emissao"], True, "cria e libera a solicitação"),
+    "2": Step("Inexigibilidade", inexigibilidade, ["emissao"], True, "cria o processo (sem liberar)"),
+    "3": Step("Liberar Inex", liberar, ["data_publicacao"], True, "libera e publica o processo"),
+    "4": Step("Homologação", homologacao, ["data"], True, "envelope + julgar + adjudicar"),
+    "5": Step("Contratação", contratacao, [], False, "em breve"),
+}
+
+
+def banner():
+    console.print(
+        Panel.fit(
+            "[bold cyan]e-Publica · INEX[/bold cyan]\n"
+            "[dim]Automação de Inexigibilidade de Licitação[/dim]",
+            border_style="cyan",
+            box=box.ROUNDED,
+            padding=(0, 2),
+        )
+    )
+
+
+def render_menu():
+    t = Table(box=box.SIMPLE_HEAVY, show_header=True, header_style="bold", padding=(0, 2, 0, 0))
+    t.add_column("#", justify="right", style="bold cyan", no_wrap=True)
+    t.add_column("Passo", no_wrap=True)
+    t.add_column("Descrição", style="dim")
+    for k, st in STEPS.items():
+        stub = getattr(st.module, "STUB", False)
+        label = f"[dim]{st.label}[/dim]" if stub else f"[bold]{st.label}[/bold]"
+        desc = f"[yellow]⋯ {st.desc}[/yellow]" if stub else st.desc
+        t.add_row(k, label, desc)
+    t.add_row("[bold red]0[/bold red]", "[dim]Sair[/dim]", "")
+    console.print(t)
+
+
+def prompt_dates(campos):
+    """Pergunta cada data do passo; o padrão (Enter) é a data de hoje."""
+    hoje = date.today().strftime("%d/%m/%Y")
+    return {c: Prompt.ask(f"  [cyan]{c}[/cyan]", default=hoje) for c in campos}
+
+
+def resolve_workers(args, st, n_items):
+    """Paralelo é sempre headless; com --show força serial e não pergunta nada."""
+    if args.show:
+        if args.workers > 1:
+            console.print(
+                "[yellow]--workers ignorado com --show (paralelo é sempre headless).[/yellow]"
+            )
+        return 1
+    workers = max(1, args.workers)
+    if st.batch and workers == 1 and n_items > 1:
+        workers = IntPrompt.ask("  [cyan]workers[/cyan]", default=1)
+    return max(1, workers)
+
+
+def show_summary(st, items, dates, cfg, workers, show):
+    nums = ", ".join(d["numero_inex"] for d in items[:8])
+    if len(items) > 8:
+        nums += f" … (+{len(items) - 8})"
+    datas_txt = ", ".join(f"{c}={v}" for c, v in dates.items()) or "—"
+    prefixo = (
+        f"[green]{cfg.test_prefix}[/green]" if cfg.test_prefix else "[bold red]PRODUÇÃO[/bold red]"
+    )
+    modo = "[yellow]visível (--show)[/yellow]" if show else "headless"
+    body = (
+        f"[bold]Passo[/bold]    {st.label} — [dim]{st.desc}[/dim]\n"
+        f"[bold]INEX[/bold]     {len(items)}  [dim]({nums})[/dim]\n"
+        f"[bold]Datas[/bold]    {datas_txt}\n"
+        f"[bold]Prefixo[/bold]  {prefixo}\n"
+        f"[bold]Workers[/bold]  {workers}    [bold]Modo[/bold]  {modo}"
+    )
+    border = "red" if not cfg.test_prefix else "cyan"
+    console.print(Panel(body, title="Confirme", border_style=border, box=box.ROUNDED, padding=(0, 2)))
+
+
+def load_items(filtro=None):
+    items = []
+    for pdf in find_inex_pdfs():
+        data = process_pdf(pdf)
+        if data["extraction_errors"]:
+            console.print(f"[yellow]Pulando {pdf.name}: {data['extraction_errors']}[/yellow]")
+            continue
+        if filtro and filtro not in (data["numero_inex"] or ""):
+            continue
+        items.append(data)
+    return items
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Fluxo guiado de INEX (e-Publica)")
+    parser.add_argument(
+        "--workers", type=int, default=1, help="Processos paralelos (passos em lote)"
+    )
+    parser.add_argument("--show", action="store_true", help="Mostra o navegador (serial)")
+    parser.add_argument(
+        "filtro", nargs="?", help="Processa só os INEX cujo número contém este texto (ex.: 012)"
+    )
+    args = parser.parse_args()
+
+    cfg = load_cfg("INEX/info.toml")
+
+    console.print()
+    banner()
+
+    while True:
+        console.print()
+        render_menu()
+        choice = Prompt.ask(
+            "[bold]Escolha[/bold]", choices=list(STEPS) + ["0"], default="0", show_choices=False
+        )
+        if choice == "0":
+            console.print("[dim]Até logo.[/dim]")
+            return
+
+        st = STEPS[choice]
+        if getattr(st.module, "STUB", False):
+            console.print(f"[yellow]⚠ {st.label}: ainda não implementado.[/yellow]")
+            continue
+
+        dates = prompt_dates(st.dates)
+        items = load_items(args.filtro)
+        if not items:
+            console.print("[red]Nenhum INEX encontrado em INEX/solicitacoes/[/red]")
+            continue
+
+        workers = resolve_workers(args, st, len(items))
+        console.print()
+        show_summary(st, items, dates, cfg, workers, args.show)
+        if not Confirm.ask("Prosseguir?", default=True):
+            console.print("[dim]Cancelado.[/dim]")
+            continue
+
+        console.print()
+        run_step(
+            st.module.process_one,
+            items,
+            cfg,
+            dates=dates,
+            label=st.label,
+            workers=workers,
+            headless=not args.show,
+        )
+
+
+if __name__ == "__main__":
+    main()
