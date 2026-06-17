@@ -1,5 +1,8 @@
-"""Passo 4 — Homologação: sobre a Inex gerada, executa 4 movimentos em sequência:
+"""Passo 4 — Homologação: sobre a Inex gerada, PUBLICA o processo e executa 4
+movimentos em sequência:
 
+  0. Publicar (idempotente — movido do Passo 3; precisa vir antes dos envelopes,
+     senão a Proposta de preço dispara o Atenção "textos não publicados")
   1. Abrir envelope → Documento        (Credor, Relacionar docs, Habilitado=Sim)
   2. Abrir envelope → Proposta de preço (Credor, Relacionar itens, valor unitário
                                          do PDF por item, Atualizar valor global)
@@ -22,6 +25,7 @@ from src.create_processo import (
     _tablemodal_confirm,
     _wait_url,
     open_inex_info,
+    publicar,
     wait_ready,
 )
 
@@ -357,7 +361,11 @@ def process_one(page, data, cfg, dates) -> str:
         raise RuntimeError(f"Processo {numero_field} não encontrado para homologação")
 
     data_str = dates.get("data")
+    data_pub = dates.get("data_publicacao") or data_str
     dismiss_blocking_dialogs(page)
+
+    console.print("  [dim]→ Publicar…[/dim]")
+    publicar(page, rid, data_pub)
 
     console.print("  [dim]→ Abrir envelope → Documento…[/dim]")
     novo_documento(page, rid, data, data_str)

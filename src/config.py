@@ -23,6 +23,8 @@ class Cfg:
     tipo_entrega: str = "Fracionada"
     forma_pagamento: str = "A prazo"
     url_publicacao: str = "https://intranet2.itajai.sc.gov.br/jornal-municipio/portal/"
+    contrato_sufixo: str = ""          # vem do info.toml (ex.: "-FCI")
+    responsaveis: list = field(default_factory=list)  # vem do info.toml
     test: int | None = None
 
     @property
@@ -47,5 +49,7 @@ def load_cfg(path: str | Path = "INEX/info.toml") -> Cfg:
     c.tipo_entrega = raw.get("tipo_entrega", c.tipo_entrega)
     c.forma_pagamento = raw.get("forma_pagamento", c.forma_pagamento)
     c.url_publicacao = raw.get("url_publicacao", c.url_publicacao)
+    c.contrato_sufixo = raw.get("contrato_sufixo", c.contrato_sufixo)
+    c.responsaveis = raw.get("responsaveis", c.responsaveis)
     c.test = raw.get("test")
     return c

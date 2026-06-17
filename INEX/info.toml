@@ -1,4 +1,4 @@
-test = 4
+test = 2
 
 # Centro de custo (Passo 1). Buscado pelo código no ui-select.
 centro_custo = "0234"          # 0234 - FUNDAÇÃO CULTURAL DE ITAJAÍ
@@ -9,17 +9,27 @@ material = "101959"            # 101959 - SERVIÇOS ARTÍSTICOS-CULTURAIS
 # Despesa (Passo 3). Buscada pelo código na lupa "Despesas LOA".
 despesa = "824"               # 824 - 33.33033.13.392.101.2.189.0.339000
 
-# === Etapa 2: Processo de Inexigibilidade (Gestão de Compras → Processos) ===
-# Datas (Emissão e Previsão de início) reutilizam `emissao` acima.
-
 # Edital — Responsável jurídico (advogado). Buscado pelo código na lupa.
 responsavel_juridico = "96"    # 96 - MARCELO MENDES DOLZAN
 
 tipo_entrega = "Fracionada"   
 forma_pagamento = "A prazo"
 
-# Publicar (Movimentos → Publicar): Tipo de veículo "9 - Internet" e Veículo
-# "10 - Site Prefeitura Municipal de Itajaí" são fixos; só a URL é configurável.
 url_publicacao = "https://intranet2.itajai.sc.gov.br/jornal-municipio/portal/"
+
+# Número do contrato = número do PDF do CONTRATO + este sufixo (ex.: 054/2026-FCI).
+contrato_sufixo = "-FCI"
+
+[[responsaveis]]
+tipo = "Responsável jurídico"
+codigo = "96"                  # 96 - MARCELO MENDES DOLZAN
+
+[[responsaveis]]
+tipo = "Gestor"
+codigo = "6028"                # 6028 - ELISABETE LAURINDO DE SOUZA
+
+[[responsaveis]]
+tipo = "Fiscal"
+codigo = "18836"               # 18836 - ISABELA NILA LOPES PEREIRA
 
 

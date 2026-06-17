@@ -64,6 +64,12 @@ ITEM_BARE_RE = re.compile(
 
 CONTRATADO_SUFFIX_RE = re.compile(r'\s*-\s*(MEI|ME|EPP)\s*$', re.I)
 
+# Contrato (Passo 5 — Contratação). O CNPJ do CONTRATADO é extraído pela
+# estrutura do documento: fica no trecho "CONTRATANTE, e <nome> ... CNPJ <doc>
+# ... denominada CONTRATAD[AO]". O da FCI vem ANTES de "CONTRATANTE", então não
+# entra nesse trecho — nada de CNPJ hardcoded.
+CONTRATO_NUM_RE = re.compile(r'CONTRATO\s*N[º°o]?\s*(\d{1,4}/\d{4})', re.I)
+
 
 # ---------------------------------------------------------------------------
 # Text extraction and normalization
@@ -324,6 +330,66 @@ def process_pdf(path: Path) -> dict:
         errors.append("justificativa: no match for 'JUSTIFICATIVA:'")
 
     return result
+
+
+# ---------------------------------------------------------------------------
+# Contrato (Passo 5 — Contratação)
+# ---------------------------------------------------------------------------
+
+def extract_contrato_numero(text: str) -> str | None:
+    """Número do contrato, ex.: 'CONTRATO Nº 054/2026' → '054/2026'."""
+    m = CONTRATO_NUM_RE.search(text)
+    return m.group(1) if m else None
+
+
+def extract_contrato_documento(text: str) -> str | None:
+    """CNPJ/CPF do CONTRATADO, pela estrutura do contrato: a FCI é a CONTRATANTE
+    (1ª parte) e o contratado é a CONTRATADA (2ª parte). O documento fica no
+    trecho 'CONTRATANTE, e <nome> ... CNPJ <doc> ... denominada CONTRATAD[AO]';
+    o da FCI vem antes de 'CONTRATANTE', então fica de fora."""
+    seg = re.search(r'CONTRATANTE\b(.*?)\bCONTRATAD[AO]\b', text, re.S | re.I)
+    if not seg:
+        return None
+    m = CNPJ_RE.search(seg.group(1)) or CPF_RE.search(seg.group(1))
+    return m.group(0) if m else None
+
+
+def process_contrato(path: Path) -> dict:
+    """Extrai do PDF do CONTRATO (CONTRATO*.pdf na pasta do INEX): `numero`
+    ('NNN/YYYY') e `documento` (CNPJ/CPF do CONTRATADO)."""
+    errors: list[str] = []
+    result = {
+        "filename": path.name,
+        "pdf_path": str(path),
+        "folder": str(path.parent),
+        "numero": None,
+        "documento": None,
+        "extraction_errors": errors,
+    }
+    try:
+        text, _ = load_pdf(path)
+    except Exception as exc:
+        errors.append(f"PDF open failed: {exc}")
+        return result
+    if not text.strip():
+        errors.append("No text extracted — PDF may be image-only or encrypted")
+        return result
+
+    result["numero"] = extract_contrato_numero(text)
+    if result["numero"] is None:
+        errors.append("numero: no match for 'CONTRATO Nº NNN/YYYY'")
+
+    result["documento"] = extract_contrato_documento(text)
+    if result["documento"] is None:
+        errors.append("documento: no CNPJ/CPF (contratado) found")
+
+    return result
+
+
+def find_contrato_pdf(folder: Path) -> Path | None:
+    """Acha o PDF do contrato (CONTRATO*.pdf) na pasta do INEX."""
+    matches = sorted(Path(folder).glob("CONTRATO*.pdf"))
+    return matches[0] if matches else None
 
 
 # ---------------------------------------------------------------------------

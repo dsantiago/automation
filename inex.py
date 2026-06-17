@@ -15,7 +15,7 @@ sistema os artefatos do passo anterior por chaves determinísticas.
 """
 import argparse
 from collections import namedtuple
-from datetime import date
+from datetime import date, datetime
 
 from rich import box
 from rich.console import Console
@@ -40,9 +40,9 @@ Step = namedtuple("Step", "label module dates batch desc")
 STEPS = {
     "1": Step("Solicitação", solicitacao, ["emissao"], True, "cria e libera a solicitação"),
     "2": Step("Inexigibilidade", inexigibilidade, ["emissao"], True, "cria o processo (sem liberar)"),
-    "3": Step("Liberar Inex", liberar, ["data_publicacao"], True, "libera e publica o processo"),
-    "4": Step("Homologação", homologacao, ["data"], True, "envelope + julgar + adjudicar"),
-    "5": Step("Contratação", contratacao, [], False, "em breve"),
+    "3": Step("Liberar Inex", liberar, [], True, "libera o processo (lento)"),
+    "4": Step("Homologação", homologacao, ["data_publicacao", "data"], True, "publica + envelope + julgar + adjudicar"),
+    "5": Step("Contratação", contratacao, ["emissao", "assinatura", "vencimento", "vencimento_inicial"], True, "contratar (wizard 5 etapas)"),
 }
 
 
@@ -72,10 +72,35 @@ def render_menu():
     console.print(t)
 
 
+def _mais_um_ano(d: date) -> date:
+    try:
+        return d.replace(year=d.year + 1)
+    except ValueError:  # 29/02
+        return d.replace(year=d.year + 1, day=28)
+
+
+def _date_default(campo: str) -> str:
+    """Padrão por campo: 'vencimento' (do contrato) = hoje + 1 ano; demais = hoje."""
+    hoje = date.today()
+    base = _mais_um_ano(hoje) if campo == "vencimento" else hoje
+    return base.strftime("%d/%m/%Y")
+
+
+def _ask_date(campo: str, default: str) -> str:
+    """Pergunta uma data e VALIDA o formato dd/mm/aaaa (re-pergunta se inválida);
+    normaliza zero à esquerda (ex.: 1/6/2026 → 01/06/2026)."""
+    while True:
+        raw = Prompt.ask(f"  [cyan]{campo}[/cyan]", default=default).strip()
+        try:
+            return datetime.strptime(raw, "%d/%m/%Y").strftime("%d/%m/%Y")
+        except ValueError:
+            console.print("  [red]Data inválida — use dd/mm/aaaa.[/red]")
+
+
 def prompt_dates(campos):
-    """Pergunta cada data do passo; o padrão (Enter) é a data de hoje."""
-    hoje = date.today().strftime("%d/%m/%Y")
-    return {c: Prompt.ask(f"  [cyan]{c}[/cyan]", default=hoje) for c in campos}
+    """Pergunta cada data do passo (Enter = padrão; ver _date_default), validando
+    o formato dd/mm/aaaa."""
+    return {c: _ask_date(c, _date_default(c)) for c in campos}
 
 
 def resolve_workers(args, st, n_items):
@@ -96,7 +121,7 @@ def show_summary(st, items, dates, cfg, workers, show):
     nums = ", ".join(d["numero_inex"] for d in items[:8])
     if len(items) > 8:
         nums += f" … (+{len(items) - 8})"
-    datas_txt = ", ".join(f"{c}={v}" for c, v in dates.items()) or "—"
+    campos_txt = ", ".join(f"{c}={v}" for c, v in dates.items()) or "—"
     prefixo = (
         f"[green]{cfg.test_prefix}[/green]" if cfg.test_prefix else "[bold red]PRODUÇÃO[/bold red]"
     )
@@ -104,7 +129,7 @@ def show_summary(st, items, dates, cfg, workers, show):
     body = (
         f"[bold]Passo[/bold]    {st.label} — [dim]{st.desc}[/dim]\n"
         f"[bold]INEX[/bold]     {len(items)}  [dim]({nums})[/dim]\n"
-        f"[bold]Datas[/bold]    {datas_txt}\n"
+        f"[bold]Campos[/bold]   {campos_txt}\n"
         f"[bold]Prefixo[/bold]  {prefixo}\n"
         f"[bold]Workers[/bold]  {workers}    [bold]Modo[/bold]  {modo}"
     )
@@ -157,6 +182,8 @@ def main():
             continue
 
         dates = prompt_dates(st.dates)
+        if getattr(st.module, "ASK_PARCELAS", False):
+            dates["num_parcelas"] = IntPrompt.ask("  [cyan]num_parcelas[/cyan]", default=1)
         items = load_items(args.filtro)
         if not items:
             console.print("[red]Nenhum INEX encontrado em INEX/solicitacoes/[/red]")

@@ -1,9 +1,9 @@
-"""Passo 3 — Liberar Inex: localiza o Processo pelo Número INEX-{n} e faz
-Liberar + Publicar (ambos idempotentes). Passo próprio porque o Liberar é lento
-no sistema e costuma rodar em lote."""
+"""Passo 3 — Liberar Inex: localiza o Processo pelo Número INEX-{n} e o LIBERA
+(idempotente). Passo próprio porque o Liberar é lento no sistema e foge do nosso
+controle. A Publicação foi movida para o Passo 4 (Homologação)."""
 from src.lookup import find_processo_rid
 from src.session import console
-from src.ui import liberar_processo, publicar
+from src.ui import liberar_processo
 
 
 def process_one(page, data, cfg, dates) -> str:
@@ -13,11 +13,8 @@ def process_one(page, data, cfg, dates) -> str:
     if not rid:
         raise RuntimeError(f"Processo {numero_field} não encontrado para liberar")
 
-    data_pub = dates.get("data_publicacao") or cfg.emissao
     console.print("  [dim]→ Liberar (processo)…[/dim]")
     liberar_processo(page, rid)
-    console.print("  [dim]→ Publicar…[/dim]")
-    publicar(page, rid, data_pub)
 
-    console.print("  [green]✓ Liberado e publicado[/green]")
+    console.print("  [green]✓ Liberado[/green]")
     return rid

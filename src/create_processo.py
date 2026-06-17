@@ -904,12 +904,16 @@ def publicar(page, rid, emissao):
     open_inex_info(page, rid)
     if _click_menu_item(page, "Publicar") != "CLICKED":
         raise RuntimeError("Publicar: menu indisponível (processo liberado?)")
-    _wait_url(page, "publicacaoLicitacaoTable")
+    if not _wait_url(page, "publicacaoLicitacaoTable"):
+        raise RuntimeError("Publicar: tabela de publicações não abriu")
     wait_ready(page)
     page.wait_for_timeout(2_000)
-    # idempotente: se já existe publicação, não cria outra
+    # idempotente: só pula se há uma publicação REAL (linha com TEXTO). A tabela
+    # vazia tem uma <tr> placeholder com <td>s vazios (innerText "") — o "Sem
+    # dados para exibir" fica num overlay FORA da linha; sem o teste de texto
+    # não-vazio essa linha era contada como "já publicado" e o publicar pulava.
     already = page.evaluate(
-        "() => [...document.querySelectorAll('table tbody tr')].some(tr=>tr.querySelectorAll('td').length && !/Sem dados/i.test(tr.innerText||''))"
+        "() => [...document.querySelectorAll('table tbody tr')].some(tr=>tr.querySelectorAll('td').length && (tr.innerText||'').trim() && !/Sem dados/i.test(tr.innerText||''))"
     )
     if already:
         return
