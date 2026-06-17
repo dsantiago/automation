@@ -26,7 +26,7 @@ from rich.table import Table
 from src.extract_inex import find_inex_pdfs, process_pdf
 from src.config import load_cfg
 from src.session import run_step
-from src.steps import contratacao, homologacao, inexigibilidade, liberar, solicitacao
+from src.steps import contratacao, homologacao, inexigibilidade, liberar, solicitacao, tudo
 
 console = Console()
 
@@ -44,6 +44,11 @@ STEPS = {
     "4": Step("Homologação", homologacao, ["data_publicacao", "data"], True, "publica + envelope + julgar + adjudicar"),
     "5": Step("Contratação", contratacao, ["emissao", "assinatura", "vencimento", "vencimento_inicial"], True, "contratar (wizard 5 etapas)"),
 }
+
+# Passo 6 — Tudo: pergunta só UMA data principal (vale p/ a maioria dos campos)
+# + o vencimento do contrato; o tudo.py expande p/ os campos de cada passo.
+# batch=False + FORCE_SERIAL no módulo → sempre sequencial.
+STEPS["6"] = Step("Tudo (1→5)", tudo, ["data", "vencimento"], False, "roda todos os passos (sequencial)")
 
 
 def banner():
@@ -105,6 +110,10 @@ def prompt_dates(campos):
 
 def resolve_workers(args, st, n_items):
     """Paralelo é sempre headless; com --show força serial e não pergunta nada."""
+    if getattr(st.module, "FORCE_SERIAL", False):
+        if args.workers > 1:
+            console.print("[yellow]--workers ignorado neste passo (sempre sequencial).[/yellow]")
+        return 1
     if args.show:
         if args.workers > 1:
             console.print(
