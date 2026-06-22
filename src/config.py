@@ -18,7 +18,7 @@ class Cfg:
     emissao: str | None = None
     centro_custo: str = "0234"
     material: str = "101959"
-    despesa: str = "824"
+    despesa: str = ""              # vem do info.toml (sem fallback mockado)
     responsavel_juridico: str = "96"
     tipo_entrega: str = "Fracionada"
     forma_pagamento: str = "A prazo"

@@ -15,7 +15,7 @@ sistema os artefatos do passo anterior por chaves determinísticas.
 """
 import argparse
 from collections import namedtuple
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from rich import box
 from rich.console import Console
@@ -42,13 +42,14 @@ STEPS = {
     "2": Step("Inexigibilidade", inexigibilidade, ["emissao"], True, "cria o processo (sem liberar)"),
     "3": Step("Liberar Inex", liberar, [], True, "libera o processo (lento)"),
     "4": Step("Homologação", homologacao, ["data_publicacao", "data"], True, "publica + envelope + julgar + adjudicar"),
-    "5": Step("Contratação", contratacao, ["emissao", "assinatura", "vencimento", "vencimento_inicial"], True, "contratar (wizard 5 etapas)"),
+    "5": Step("Contratação", contratacao, ["emissao", "assinatura", "inicio_vigencia", "fim_vigencia"], True, "contratar (wizard 5 etapas)"),
 }
 
-# Passo 6 — Tudo: pergunta só UMA data principal (vale p/ a maioria dos campos)
-# + o vencimento do contrato; o tudo.py expande p/ os campos de cada passo.
+# Passo 6 — Tudo: pergunta a emissão (vale p/ os passos 1–4 e a emissão do
+# contrato; o venc. da 1ª parcela deriva dela) + as datas do contrato (assinatura,
+# início e fim de vigência); o tudo.py expande p/ os campos de cada passo.
 # batch=False + FORCE_SERIAL no módulo → sempre sequencial.
-STEPS["6"] = Step("Tudo (1→5)", tudo, ["data", "vencimento"], False, "roda todos os passos (sequencial)")
+STEPS["6"] = Step("Tudo (1→5)", tudo, ["emissao", "assinatura", "inicio_vigencia", "fim_vigencia"], False, "roda todos os passos (sequencial)")
 
 
 def banner():
@@ -85,21 +86,40 @@ def _mais_um_ano(d: date) -> date:
 
 
 def _date_default(campo: str) -> str:
-    """Padrão por campo: 'vencimento' (do contrato) = hoje + 1 ano; demais = hoje."""
+    """Padrão por campo: 'fim_vigencia' (do contrato) = hoje + 1 ano; demais = hoje − 1
+    (data RETROATIVA — é o que faz aparecer as caixas de validação do e-Publica; data
+    de hoje não traz a soft-validation)."""
     hoje = date.today()
-    base = _mais_um_ano(hoje) if campo == "vencimento" else hoje
+    base = _mais_um_ano(hoje) if campo == "fim_vigencia" else hoje - timedelta(days=1)
     return base.strftime("%d/%m/%Y")
+
+
+# Campos de data que PODEM ser futuros: só o fim da vigência (default +1 ano; o
+# vencimento da parcela = fim da vigência). Todos os demais (emissao, assinatura,
+# inicio_vigencia, data, data_publicacao) precisam ser ≤ hoje — senão a publicação
+# falha com [RW-0004] "data não pode ser superior a data atual".
+_FUTURO_OK = {"fim_vigencia"}
 
 
 def _ask_date(campo: str, default: str) -> str:
     """Pergunta uma data e VALIDA o formato dd/mm/aaaa (re-pergunta se inválida);
-    normaliza zero à esquerda (ex.: 1/6/2026 → 01/06/2026)."""
+    normaliza zero à esquerda (ex.: 1/6/2026 → 01/06/2026). Para os campos que não
+    podem ser futuros (ver _FUTURO_OK), rejeita data > hoje e re-pergunta."""
+    hoje = date.today()
     while True:
         raw = Prompt.ask(f"  [cyan]{campo}[/cyan]", default=default).strip()
         try:
-            return datetime.strptime(raw, "%d/%m/%Y").strftime("%d/%m/%Y")
+            d = datetime.strptime(raw, "%d/%m/%Y").date()
         except ValueError:
             console.print("  [red]Data inválida — use dd/mm/aaaa.[/red]")
+            continue
+        if campo not in _FUTURO_OK and d > hoje:
+            console.print(
+                f"  [red]'{campo}' não pode ser futura (≤ hoje, {hoje:%d/%m/%Y}) — "
+                f"a publicação não aceita data futura ([RW-0004]).[/red]"
+            )
+            continue
+        return d.strftime("%d/%m/%Y")
 
 
 def prompt_dates(campos):

@@ -1,12 +1,13 @@
 """Passo 6 — Tudo: roda os 5 passos em sequência para cada INEX
 (Solicitação → Inexigibilidade → Liberar → Homologação → Contratação).
 
-Em vez de repetir a mesma data 5×, o Passo 6 pergunta só UMA data principal
-(`data`) — que vale para emissão, publicação, homologação, assinatura e
-vencimento da parcela — mais o `vencimento` do contrato (a exceção, default +1
-ano) e `num_parcelas`. Aqui esses são EXPANDIDOS para os campos que cada passo
-espera (emissao/data_publicacao/assinatura/…) e passados no mesmo dict. Cada
-passo é idempotente — se um falhar, re-rodar o Passo 6 retoma de onde parou.
+O Passo 6 pergunta a **emissão** — que vale para os passos 1–4 (emissão,
+publicação, homologação) e como emissão do contrato — mais as datas do contrato
+(**assinatura**, **início** e **fim de vigência**; o vencimento da parcela = fim
+da vigência) e `num_parcelas`. Aqui esses são EXPANDIDOS para os campos
+que cada passo espera (emissao/data_publicacao/assinatura/inicio_vigencia/…) e
+passados no mesmo dict. Cada passo é idempotente — se um falhar, re-rodar o Passo
+6 retoma de onde parou.
 
 SEMPRE SEQUENCIAL: `FORCE_SERIAL` faz o inex.py ignorar `--workers` aqui — rodar
 pipelines completos em paralelo causaria conflito (há passos lentos que prendem
@@ -30,15 +31,17 @@ _PASSOS = [
 
 
 def process_one(page, data, cfg, dates) -> str:
-    # Expande a data principal para os campos que cada passo espera.
-    d = dates["data"]
+    # A emissão vale para os passos 1–4 (e é a emissão do contrato); as datas do
+    # contrato (assinatura, início/fim de vigência) são perguntadas à parte. O
+    # vencimento da parcela = fim da vigência (fixado no contratacao.py).
+    emissao = dates["emissao"]
     campos = {
-        "emissao": d,            # Passos 1, 2, 5
-        "data_publicacao": d,    # Passo 4 (publicar)
-        "data": d,               # Passo 4 (movimentos)
-        "assinatura": d,         # Passo 5 (→ início vigência derivado)
-        "vencimento_inicial": d,  # Passo 5 (parcela)
-        "vencimento": dates.get("vencimento") or d,  # Passo 5 (fim do contrato)
+        "emissao": emissao,            # Passos 1, 2 e emissão do contrato (5)
+        "data_publicacao": emissao,    # Passo 4 (publicar)
+        "data": emissao,               # Passo 4 (movimentos)
+        "assinatura": dates["assinatura"],            # Passo 5
+        "inicio_vigencia": dates["inicio_vigencia"],  # Passo 5
+        "fim_vigencia": dates["fim_vigencia"],        # Passo 5 (fim vigência + venc. parcela)
         "num_parcelas": dates.get("num_parcelas", 1),
     }
     for label, mod in _PASSOS:

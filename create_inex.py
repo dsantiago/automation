@@ -10,7 +10,7 @@ extract_inex.process_pdf) drives the 3-step wizard end-to-end:
   Step 2 — Itens: one row per PDF table line. Material/Serviço = 101959
            (SERVIÇOS ARTÍSTICOS-CULTURAIS), Complemento = "<sub> - <modalidade>",
            Quantidade + Valor unitário from the PDF.
-  Step 3 — Despesas: one row, Despesa = 824, Valor indicado = valor_total.
+  Step 3 — Despesas: one row, Despesa = código do info.toml, Valor indicado = valor_total.
   Gerar  — verify success via URL transition to mode:"INFO".
   Liberar — reopen the record in mode:"INFO" and fire Movimentos → Liberar,
            flipping the badge NÃO LIBERADA → LIBERADA.
@@ -48,7 +48,7 @@ COMPRAS_BASE = f"https://itajai.e-publica.net/epublica/web/#/{ALIAS}/compras"
 # Defaults — overridden by INEX/info.toml (centro_custo / material / despesa).
 CENTRO_CUSTO = "0234"     # 0234 - FUNDAÇÃO CULTURAL DE ITAJAÍ
 MATERIAL_CODE = "101959"  # 101959 - SERVIÇOS ARTÍSTICOS-CULTURAIS
-DESPESA_CODE = "824"      # 824 - 33.33033.13.392.101.2.189.0.339000
+DESPESA_CODE = ""         # vem do INEX/info.toml via _apply_config (sem fallback mockado)
 
 # Prefixo de teste (info.toml `test = N` → "TEST0N-"). Vazio = produção.
 # Aplicado à Descrição da solicitação e ao Número da Inexigibilidade, para
@@ -137,9 +137,11 @@ def _tablemodal_row_count(page) -> int:
 
 
 def lookup_search_pick(page, query: str) -> None:
-    """Inside the open #tableModal, search `query`, click the first result TD,
-    Confirmar. The 'Despesas LOA' modal is flaky on Enter (sometimes the first
-    Enter doesn't fire the query), so retry until rows appear."""
+    """Inside the open #tableModal, search `query` and click the row whose CÓDIGO
+    == query (não a 1ª linha cega). A busca 'Despesas LOA' é flaky no Enter (às
+    vezes não dispara o filtro) E às vezes retorna mais de uma linha — pegar a
+    primeira pegava a despesa ERRADA (→ CMP-0003). Faz poll até a linha do código
+    aparecer, marca e confirma."""
     s = page.locator(
         "#tableModal.in input[ng-model='$ctrl.search.searchProperties.simple.value']"
     )
@@ -151,24 +153,36 @@ def lookup_search_pick(page, query: str) -> None:
     s.press_sequentially(query, delay=70)
     page.wait_for_timeout(300)
 
-    # Fire the search; retry the Enter until results show (up to 4 tries).
-    rows = 0
-    for _ in range(4):
+    # Fire the search; retry the Enter até a linha cujo Código == query aparecer.
+    marked = False
+    for _ in range(5):
         s.press("Enter")
         deadline = time.time() + 4
         while time.time() < deadline:
-            rows = _tablemodal_row_count(page)
-            if rows > 0:
+            marked = page.evaluate(
+                """(code) => {
+                    const m=document.querySelector('#tableModal.in'); if(!m) return false;
+                    const tr=[...m.querySelectorAll('table tbody tr')].find(t=>{
+                        const cod=t.querySelector('td[data-title="Código"]')||t.querySelector('td');
+                        return cod && cod.innerText.trim()===code;
+                    });
+                    if(!tr) return false;
+                    const td=tr.querySelector('td[ng-click*="clickLinha"]')||tr.querySelector('td');
+                    td.setAttribute('data-pick','desppick'); return true;
+                }""",
+                query,
+            )
+            if marked:
                 break
             page.wait_for_timeout(300)
-        if rows > 0:
+        if marked:
             break
         s.click()  # re-focus and try again
         page.wait_for_timeout(300)
-    if rows == 0:
-        raise RuntimeError(f"Lookup {query!r}: nenhum resultado retornado")
+    if not marked:
+        raise RuntimeError(f"Lookup {query!r}: linha com Código {query!r} não apareceu")
 
-    page.locator("#tableModal.in table tbody tr td").first.click()
+    page.locator('#tableModal.in td[data-pick="desppick"]').click()
     page.wait_for_timeout(600)
     page.evaluate(
         """() => {
@@ -663,7 +677,7 @@ def process_inex(page, data: dict, emissao: str | None, cfg: dict, resume: bool 
         console.print(f"     [dim]· item {i}/{len(data['itens'])}: {complemento(item)}[/dim]")
         add_item(page, item)
 
-    console.print("  [dim]→ Próximo → Despesas (824)…[/dim]")
+    console.print(f"  [dim]→ Próximo → Despesas ({DESPESA_CODE})…[/dim]")
     click_proximo(page)
     add_despesa(page, data["valor_total"])
 

@@ -56,7 +56,7 @@ def process_one(page, data, cfg, dates) -> str:
     click_proximo(page)
     gerar_itens(page, solic_numero, data["documento"], len(data["itens"]))
 
-    console.print("  [dim]→ Próximo → Despesas (824)…[/dim]")
+    console.print(f"  [dim]→ Próximo → Despesas ({cfg.despesa})…[/dim]")
     click_proximo(page)
     add_despesa(page, data["valor_total"])
 

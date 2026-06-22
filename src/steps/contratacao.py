@@ -44,6 +44,23 @@ ASK_PARCELAS = True
 _LUPA_POR_TIPO = {"Responsável jurídico": "select_advogado"}  # demais → select_pessoa
 
 
+def _data_mais_recente(*vals: str | None) -> str | None:
+    """Retorna a data dd/mm/yyyy mais recente entre os valores dados (ignora None
+    e formatos inválidos). Usado p/ a publicação do contrato, que não pode ser
+    anterior à assinatura ([CMP-0008])."""
+    from datetime import datetime
+
+    parsed = []
+    for v in vals:
+        if not v:
+            continue
+        try:
+            parsed.append((datetime.strptime(v, "%d/%m/%Y"), v))
+        except ValueError:
+            pass
+    return max(parsed)[1] if parsed else None
+
+
 # ---------------------------------------------------------------------------
 # Blocos reutilizáveis
 # ---------------------------------------------------------------------------
@@ -211,14 +228,55 @@ def _etapa_contrato(page, numero, documento, datas, responsaveis):
     for r in responsaveis:
         _add_responsavel(page, r["tipo"], str(r["codigo"]), datas["inicio_vigencia"])
     console.print(f"  [dim]  responsáveis: {len(responsaveis)}[/dim]")
+    _ensure_no_modal(page)  # garante que nenhum lookup ficou aberto antes do Próximo
 
 
-def _etapa_execucao(page, inicio_vig):
+def _ensure_no_modal(page, *, timeout=12):
+    """Fecha QUALQUER modal overlay (.modal.in) ainda pendurado ANTES de interagir
+    com a etapa. Sob carga, modais de etapas/passos anteriores ficam no DOM (o SPA
+    hash-route NÃO recarrega entre passos) e interceptam os cliques — já vimos o
+    #tableModal (Documentos de Habilitação, Passo 5) E o #formModal/
+    licitacao-abertura-preco-global-modal (abertura de preço, vazado do Passo 4).
+    Fecha pela VIA DO ANGULAR (Cancelar/Fechar/X) — remover o DOM o AngularJS
+    re-renderiza. A etapa do contrato é uma VIEW (não modal), então nenhum
+    .modal.in deveria existir aqui → fechá-los é seguro. Poll até sumir; força-
+    remove como último recurso (com diagnóstico)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not page.evaluate("() => document.querySelectorAll('.modal.in').length"):
+            return True
+        page.evaluate(
+            """() => { for (const m of document.querySelectorAll('.modal.in')) {
+                let b=[...m.querySelectorAll('button')].find(x=>x.offsetParent!==null && !x.disabled && /Cancelar|Fechar/i.test(x.innerText||''));
+                if(!b) b=m.querySelector('.modal-header .close, [data-dismiss="modal"], button[aria-label="Close"]');
+                if(b) b.click();
+            } }"""
+        )
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(500)
+    diag = page.evaluate(
+        r"""() => [...document.querySelectorAll('.modal.in')].map(m=>({
+            id:(m.id||m.tagName), txt:(m.innerText||'').replace(/\s+/g,' ').slice(0,50),
+            btns:[...m.querySelectorAll('button')].filter(b=>b.offsetParent!==null).map(b=>(b.innerText||'').trim()).slice(0,6) }))"""
+    )
+    console.print(f"  [yellow]  _ensure_no_modal: não fechou → {diag}[/yellow]")
+    page.evaluate(
+        """() => { document.querySelectorAll('.modal.in, .modal-backdrop').forEach(el=>el.remove());
+            document.body.classList.remove('modal-open'); document.body.style.overflow=''; }"""
+    )
+    page.wait_for_timeout(300)
+    return False
+
+
+def _etapa_execucao(page, inicio_vig, fim_vig):
+    _ensure_no_modal(page)  # modais zumbis (habilitação/abertura de preço) interceptam cliques
     _set_enum_by_text(page, "Previsão de cessão contratual", "Não")
     _set_enum_by_text(page, "Tipo", "2 - Por prazo")
     _set_enum_by_text(page, "Forma de pagamento", "A prazo")
+    _ensure_no_modal(page)  # de novo, caso algum modal tenha (re)aparecido nos enums
     _set_date_id(page, "datepicker_inicioExecucao", inicio_vig)
-    _set_date_id(page, "datepicker_vencimentoExecucao", inicio_vig)
+    # Data fim da execução = vencimento do contrato (NÃO a assinatura/início).
+    _set_date_id(page, "datepicker_vencimentoExecucao", fim_vig)
 
 
 def _etapa_itens(page):
@@ -414,10 +472,10 @@ def process_one(page, data, cfg, dates) -> str:
     datas = {
         "emissao": dates["emissao"],
         "assinatura": assinatura,
-        "inicio_vigencia": assinatura,           # derivado: = assinatura
-        "vencimento": dates["vencimento"],
+        "inicio_vigencia": dates.get("inicio_vigencia") or assinatura,  # prompt próprio
+        "vencimento": dates["fim_vigencia"],     # fim da vigência do contrato
     }
-    venc_inicial = dates.get("vencimento_inicial") or dates["emissao"]
+    venc_inicial = dates["fim_vigencia"]  # vencimento da parcela = fim da vigência (fixo)
     num_parcelas = dates.get("num_parcelas", 1)
     valor_brl = data["valor_total"].replace("R$", "").replace(".", "").strip()  # "9.000,00"→"9000,00"
 
@@ -448,14 +506,14 @@ def process_one(page, data, cfg, dates) -> str:
     click_proximo(page)
 
     console.print("  [dim]→ Etapa Execução/Entrega…[/dim]")
-    _etapa_execucao(page, assinatura)
+    _etapa_execucao(page, assinatura, datas["vencimento"])
     click_proximo(page)
 
     console.print("  [dim]→ Etapa Itens…[/dim]")
     _etapa_itens(page)
     click_proximo(page)
 
-    console.print("  [dim]→ Etapa Despesa (824)…[/dim]")
+    console.print(f"  [dim]→ Etapa Despesa ({cfg.despesa})…[/dim]")
     add_despesa(page, data["valor_total"])
     click_proximo(page)
 
@@ -472,7 +530,10 @@ def process_one(page, data, cfg, dates) -> str:
     console.print("  [dim]→ Texto do contrato (03.01)…[/dim]")
     contrato_textos(page, contrato_id, texto_nome, contrato_pdf)
     console.print("  [dim]→ Publicar contrato…[/dim]")
-    contrato_publicar(page, contrato_id, texto_nome, dates["emissao"], cfg.url_publicacao)
+    # A publicação do contrato não pode ser anterior à assinatura ([CMP-0008]),
+    # então usa a data mais recente entre emissão e assinatura.
+    pub_date = _data_mais_recente(dates.get("emissao"), dates.get("assinatura"))
+    contrato_publicar(page, contrato_id, texto_nome, pub_date, cfg.url_publicacao)
 
     console.print("  [green]✓ Contratação concluída[/green]")
     return "contratado"

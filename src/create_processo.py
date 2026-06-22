@@ -15,7 +15,7 @@ Pipeline (replicating reference id 10474, validated end-to-end via Playwright):
                         Prazo/Local="DETERMINADO PELA FCI", Forma de pagamento
                         (toml), Condições="EM ATÉ 30 DIAS APÓS RECEBIMENTO DA NF".
     Itens             — Gerar Itens a partir da Solicitação liberada.
-    Despesas          — Despesa 824 + valor (reusa create_inex.add_despesa).
+    Despesas          — Despesa (código do info.toml) + valor (reusa create_inex.add_despesa).
   Dados Complementares: Documentos Exigidos (9 fixos), Participantes (CNPJ do PDF),
                         Textos (10, com upload), Configurações (04.01 = 8 Serviços).
   Movimentos:           Liberar (Atenção c/ N checkboxes), Publicar (Tipo 9, Veículo
@@ -442,8 +442,9 @@ def find_existing_processo(page, numero_field):
     s = page.locator("input[placeholder='Buscar em todos']").first
     s.click()
     s.fill(numero_field)
+    page.wait_for_timeout(400)
     opened = False
-    for _ in range(2):  # 2 tentativas de Enter (busca às vezes não dispara)
+    for _ in range(5):  # busca às vezes não dispara → mais retries (Enter), 3s cada
         s.press("Enter")
         sub = time.time() + 3
         while time.time() < sub:
@@ -464,6 +465,8 @@ def find_existing_processo(page, numero_field):
         if opened:
             break
         s.click()
+        s.fill(numero_field)  # re-foca e re-preenche (o filtro às vezes some)
+        page.wait_for_timeout(300)
     if not opened:
         return None
     deadline = time.time() + 12
@@ -672,13 +675,16 @@ def gerar_processo(page):
 # Dados Complementares
 # ---------------------------------------------------------------------------
 
-def documentos_exigidos(page, rid):
-    open_inex_info(page, rid)
-    if _click_menu_item(page, "Documentos exigidos") != "CLICKED":
-        raise RuntimeError("Documentos exigidos: menu indisponível")
-    _wait_url(page, "documentoExigidoTable")
-    wait_ready(page)
-    page.wait_for_timeout(1_500)
+def _relacionar_um_documento(page, code):
+    """Relaciona UM documento exigido: abre o modal Relacionar, busca o código,
+    marca o checkbox e Confirma.
+
+    O modal de Relacionar RESETA as seleções a cada nova busca (o filtro re-dispara
+    o XHR e reconstrói as linhas, perdendo `row.selecionado`). Por isso não dá para
+    marcar vários códigos numa tacada só — cada código vai num ciclo próprio
+    (buscar→marcar→Confirmar), reabrindo o modal a cada documento.
+    """
+    code = str(code)
     page.evaluate(
         "() => { const b=document.querySelector('li.action-item-main[uib-tooltip=\"Relacionar\"]'); if(b) b.click(); }"
     )
@@ -686,35 +692,46 @@ def documentos_exigidos(page, rid):
         raise RuntimeError("Relacionar (documentos) não abriu")
     page.wait_for_timeout(1_500)
     s = page.locator("#tableModal.in input[ng-model='$ctrl.search.searchProperties.simple.value']").first
-    for code in DOCUMENTOS_EXIGIDOS:
+    found = False
+    for _ in range(4):
         s.click()
         s.fill(code)
-        found = False
-        for _ in range(4):
-            s.press("Enter")
-            deadline = time.time() + 3
-            while time.time() < deadline:
-                res = page.evaluate(
-                    """(code) => {
-                        const m=document.querySelector('#tableModal.in'); if(!m) return 'NO_MODAL';
-                        const tr=[...m.querySelectorAll('table tbody tr')].find(tr=>[...tr.querySelectorAll('td')].some(td=>td.innerText.trim()===code));
-                        if(!tr) return 'NO_ROW';
-                        const cb=tr.querySelector('input[type=checkbox]'); if(!cb) return 'NO_CB';
-                        if(!cb.checked) cb.click();
-                        return cb.checked ? 'OK' : 'FAIL';
-                    }""",
-                    code,
-                )
-                if res == "OK":
-                    found = True
-                    break
-                page.wait_for_timeout(300)
-            if found:
+        s.press("Enter")
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            res = page.evaluate(
+                """(code) => {
+                    const m=document.querySelector('#tableModal.in'); if(!m) return 'NO_MODAL';
+                    const tr=[...m.querySelectorAll('table tbody tr')].find(tr=>[...tr.querySelectorAll('td')].some(td=>td.innerText.trim()===code));
+                    if(!tr) return 'NO_ROW';
+                    const cb=tr.querySelector('input[type=checkbox]'); if(!cb) return 'NO_CB';
+                    if(!cb.checked) cb.click();
+                    return cb.checked ? 'OK' : 'FAIL';
+                }""",
+                code,
+            )
+            if res == "OK":
+                found = True
                 break
-            s.click()
-        if not found:
-            raise RuntimeError(f"Documento {code} não marcado")
+            page.wait_for_timeout(300)
+        if found:
+            break
+    if not found:
+        raise RuntimeError(f"Documento {code} não encontrado/marcado no Relacionar")
     _tablemodal_confirm(page)
+    wait_ready(page)
+    page.wait_for_timeout(800)
+
+
+def documentos_exigidos(page, rid):
+    open_inex_info(page, rid)
+    if _click_menu_item(page, "Documentos exigidos") != "CLICKED":
+        raise RuntimeError("Documentos exigidos: menu indisponível")
+    _wait_url(page, "documentoExigidoTable")
+    wait_ready(page)
+    page.wait_for_timeout(1_500)
+    for code in DOCUMENTOS_EXIGIDOS:
+        _relacionar_um_documento(page, code)
     n = page.evaluate(
         "() => [...document.querySelectorAll('table tbody tr')].filter(tr=>/^\\d{4,}/.test(((tr.querySelector('td')?.innerText)||'').trim())).length"
     )
@@ -819,15 +836,23 @@ def configuracoes(page, rid):
         raise RuntimeError("Configurações: menu indisponível")
     _wait_url(page, "configuracaoTable")
     wait_ready(page)
-    page.wait_for_timeout(2_000)
-    marked = page.evaluate(
-        """() => {
-            const tr=[...document.querySelectorAll('tr')].find(r=>/04\\.01\\s+Categoria do processo/i.test(r.innerText||''));
-            if(!tr) return false;
-            const ei=tr.querySelector('i.custom-core-icon-edit'); if(!ei) return false;
-            const a=ei.closest('a,button'); if(!a) return false; a.setAttribute('data-pick-edit','1'); return true;
-        }"""
-    )
+    # A árvore de parâmetros (39 linhas) carrega via XHR DEPOIS da navegação; sob
+    # carga (logo após os 10 uploads de Textos) demora >2s. O check único após um
+    # wait fixo dava NO_ROW → falha "linha 04.01 não encontrada". Agora faz POLL
+    # até a linha 04.01 + o ícone de editar renderizarem.
+    marker_js = """() => {
+        const tr=[...document.querySelectorAll('tr')].find(r=>/04\\.01\\s+Categoria do processo/i.test(r.innerText||''));
+        if(!tr) return false;
+        const ei=tr.querySelector('i.custom-core-icon-edit'); if(!ei) return false;
+        const a=ei.closest('a,button'); if(!a) return false; a.setAttribute('data-pick-edit','1'); return true;
+    }"""
+    deadline = time.time() + 20
+    marked = False
+    while time.time() < deadline:
+        marked = page.evaluate(marker_js)
+        if marked:
+            break
+        page.wait_for_timeout(400)
     if not marked:
         raise RuntimeError("Configurações: linha 04.01 não encontrada")
     page.locator('[data-pick-edit="1"]').click()
@@ -986,7 +1011,7 @@ def process_compra(page, data, cfg, emissao, test_prefix, solic_numero):
     click_proximo(page)
     gerar_itens(page, solic_numero, data["documento"], len(data["itens"]))
 
-    console.print("  [dim]→ Próximo → Despesas (824)…[/dim]")
+    console.print("  [dim]→ Próximo → Despesas…[/dim]")
     click_proximo(page)
     add_despesa(page, data["valor_total"])
 
