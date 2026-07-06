@@ -253,12 +253,12 @@ def process_publicacao(page, numero, pub_data):
     return "created"
 
 
-def main() -> None:
+def main(argv=None) -> None:
     from src.extract_pdf import process_pdf
 
     parser = argparse.ArgumentParser(description="Publish Textos for convênios")
     parser.add_argument("--show", action="store_true", help="Show browser window")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     info_path = Path("EMISSOES/info.toml")
     emissoes_dir = Path("EMISSOES")

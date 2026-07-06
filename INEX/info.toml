@@ -1,4 +1,4 @@
-test = 2
+test = 3
 
 # Centro de custo (Passo 1). Buscado pelo código no ui-select.
 centro_custo = "0234"          # 0234 - FUNDAÇÃO CULTURAL DE ITAJAÍ

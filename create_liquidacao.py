@@ -374,6 +374,7 @@ def gerar_and_verify(page, numero: str) -> None:
     verify success via URL transition to mode:'INFO' or the RW-0001 banner.
     Same checkbox-then-Confirmar shape as create_convenio.save_form."""
     dismiss_blocking_dialogs(page)
+    _ensure_no_modal(page)  # fecha picker (#tableModal) que não fechou, senão intercepta o Gerar
     page.locator("button:has-text('Gerar'):visible").first.click()
     page.wait_for_timeout(2_000)
     # Future-date warning (RW-0004): "Data do movimento … é superior a data atual"
@@ -421,6 +422,44 @@ def gerar_and_verify(page, numero: str) -> None:
 # Recovery
 # ---------------------------------------------------------------------------
 
+def _ensure_no_modal(page) -> None:
+    """Fecha qualquer modal VISÍVEL (`.modal.in`) pendurado antes de uma ação fora de modal.
+
+    Modais zumbis sobrevivem cross-step nesta SPA AngularJS (hash-route não recarrega o DOM):
+    um picker (`#tableModal`) que um Confirmar/skip anterior não fechou por completo fica no
+    DOM e **intercepta o clique seguinte** (ex.: Gerar → "subtree intercepts pointer events",
+    visto no lote). `dismiss_blocking_dialogs` só remove modal OCULTO, então não pega esse.
+
+    Fecho mapeado ao vivo (Playwright): o `.modal.in` tem um botão Cancelar/Fechar
+    (`ng-click="doClose(...)"`) — clicar nele fecha de forma Angular-aware (o modelo não
+    re-renderiza); `Escape` como reforço. Depois limpa os restos que o Bootstrap deixa mesmo
+    após fechar (backdrop, `.modal` ocultos e `body.modal-open`)."""
+    for _ in range(3):
+        if page.evaluate("() => document.querySelectorAll('.modal.in').length") == 0:
+            break
+        page.evaluate(
+            """() => {
+                for (const m of document.querySelectorAll('.modal.in')) {
+                    const btn = [...m.querySelectorAll('button')].find(b =>
+                        /Cancelar|Fechar/i.test(b.innerText || '') ||
+                        /doClose/.test(b.getAttribute('ng-click') || ''));
+                    if (btn) btn.click();
+                }
+            }"""
+        )
+        page.wait_for_timeout(400)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+    page.evaluate(
+        """() => {
+            document.querySelectorAll('.modal-backdrop').forEach(el => el.remove());
+            document.querySelectorAll('.modal:not(.in)').forEach(el => el.remove());
+            document.body.classList.remove('modal-open', 'swal2-shown');
+            document.body.style.overflow = '';
+        }"""
+    )
+
+
 def abandon_dirty_form(page) -> None:
     """Navigate back to the Liquidação table, dismissing any unsaved-changes
     guard. Force-removes ALL .modal elements (not just hidden ones) so the
@@ -456,6 +495,7 @@ def abandon_dirty_form(page) -> None:
 def process_empenho(page, item: dict, info: dict) -> str:
     """Returns 'created', 'skipped_exists', or raises."""
     dismiss_blocking_dialogs(page)
+    _ensure_no_modal(page)  # varre modal zumbi deixado pelo item anterior (ex.: skip)
     numero = item["numero"]
     data_str = info["data"]
     valor = parcela_value(item["valor_liquido"], info["num_parcelas"])
@@ -505,12 +545,15 @@ def process_empenho(page, item: dict, info: dict) -> str:
 # Entry point
 # ---------------------------------------------------------------------------
 
-def main() -> None:
+def main(argv=None) -> None:
     parser = argparse.ArgumentParser(
         description="Create Liquidação de Empenho records from Nota de Empenho PDFs"
     )
-    parser.add_argument("--show", action="store_true", help="Show browser window")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--limit", type=int, default=None, metavar="N",
+        help="Process only the first N empenhos (e.g. 1 for a single-item run)",
+    )
+    args = parser.parse_args(argv)
 
     if not EMPENHOS_DIR.is_dir():
         console.print(f"[red]Folder not found: {EMPENHOS_DIR}/[/red]")
@@ -544,6 +587,9 @@ def main() -> None:
             continue
         items.append(result)
 
+    if args.limit is not None:
+        items = items[: args.limit]
+
     idx = parcela_index(info["diversos_numero"])
     console.print(
         f"Found [bold]{len(items)}[/bold] empenho(s) · "
@@ -560,7 +606,10 @@ def main() -> None:
     total_start = time.time()
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=not args.show)
+        # Login-only Playwright (o create migrou p/ HTTP em run_liquidacao.py); nada a
+        # "assistir", então sempre headless — sem --show. Migração p/ HTTP dos demais fluxos
+        # vai remover o --show deles depois.
+        browser = p.chromium.launch(headless=True)
         page = browser.new_page()
 
         login(page)

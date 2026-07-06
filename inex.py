@@ -179,7 +179,7 @@ def load_items(filtro=None):
     return items
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Fluxo guiado de INEX (e-Publica)")
     parser.add_argument(
         "--workers", type=int, default=1, help="Processos paralelos (passos em lote)"
@@ -188,7 +188,7 @@ def main():
     parser.add_argument(
         "filtro", nargs="?", help="Processa só os INEX cujo número contém este texto (ex.: 012)"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     cfg = load_cfg("INEX/info.toml")
 

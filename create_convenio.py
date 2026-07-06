@@ -544,10 +544,10 @@ def process_convenio(page, data: dict):
     return "created"
 
 
-def main() -> None:
+def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description="Create convênios from PDFs")
     parser.add_argument("--show", action="store_true", help="Show browser window")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     emissoes_dir = Path("EMISSOES")
     info_path = emissoes_dir / "info.toml"

@@ -3,6 +3,7 @@ Login to itajai.e-publica.net using Playwright.
 """
 
 import os
+import re
 from dotenv import load_dotenv
 from playwright.sync_api import sync_playwright
 
@@ -21,12 +22,25 @@ def login(page) -> None:
     print(f"Navigating to {URL} ...")
     page.goto(URL, wait_until="commit", timeout=60_000)
     # Wait for Angular to render the login form instead of waiting on resources.
-    page.locator("#cpf").wait_for(state="visible", timeout=60_000)
+    # The new layout leads with an Alias field; older layouts led with CPF. Wait for
+    # whichever renders first so this works across both.
+    page.locator("#alias, #cpf").first.wait_for(state="visible", timeout=60_000)
     page.locator(".pg-loading-screen").wait_for(state="hidden", timeout=30_000)
+
+    # New layout: the alias moved from the URL into a required form field. Fill it only
+    # when present so the flow still works if the vendor reverts the layout.
+    alias_field = page.locator("#alias")
+    if alias_field.count() and alias_field.first.is_visible():
+        alias_field.first.press_sequentially(ALIAS)
 
     page.locator("#cpf").press_sequentially(CPF)
     page.locator("#password").press_sequentially(PASSWORD)
-    page.get_by_role("button", name="Login").click()
+    # Submit button was renamed "Login" -> "Acessar" (#btnLogin) and stays disabled until the
+    # form validates; Playwright's click auto-waits for it to become enabled.
+    submit = page.locator("#btnLogin")
+    if not submit.count():
+        submit = page.get_by_role("button", name=re.compile("Acessar|Login"))
+    submit.first.click()
     page.wait_for_url(lambda url: "login" not in url, timeout=15_000, wait_until="commit")
     page.locator(".pg-loading-screen").wait_for(state="hidden", timeout=15_000)
 

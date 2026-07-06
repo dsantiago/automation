@@ -248,13 +248,13 @@ def process_texto(page, numero, pdf_path):
     return "created"
 
 
-def main() -> None:
+def main(argv=None) -> None:
     from src.extract_pdf import process_pdf
     import tomllib
 
     parser = argparse.ArgumentParser(description="Link Textos to convênios")
     parser.add_argument("--show", action="store_true", help="Show browser window")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     emissoes_dir = Path("EMISSOES")
     info_path = emissoes_dir / "info.toml"
