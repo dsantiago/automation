@@ -2,7 +2,7 @@
 Automate INEX registration as "Solicitação" (Compra/Contratação) on
 itajai.e-publica.net — Gestão de Compras.
 
-For every INEX PDF in INEX/solicitacoes/<pasta>/INEX*EDITAL*.pdf (via
+For every INEX PDF in INEX/solicitacoes/<pasta>/INEX*.pdf (via
 extract_inex.process_pdf) drives the 3-step wizard end-to-end:
 
   Step 1 — Solicitação: Emissão (info.toml), Centro de custo = 0234,

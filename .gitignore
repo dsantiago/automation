@@ -29,3 +29,26 @@ wheels/
 
 # PDFs de dados (entradas/saídas — não são código; podem conter dados pessoais)
 *.pdf
+
+# Backups crus dos traces (gerados por slim_trace.py) — contêm os dados pessoais
+# que a versão enxuta removeu. Nunca versionar.
+*.jsonl.orig
+
+# Pastas de DADOS: documentos de entrada/saída de cada lote (PDFs dos INEX, editais,
+# planos de trabalho, anexos e backups manuais). Não são código — o repositório versiona
+# apenas o `info.toml` de cada lote e os traces anonimizados.
+#
+# Os globs abaixo cobrem, hoje:
+#   INEX/solicitacoes*/   → solicitacoes, solicitacoes-bkp1, -bkp2, -bkp3
+#   EDITAL */             → EDITAL 013-2026
+#   Planos de Trabalho*/  → Planos de Trabalho-BKP
+# São globs de propósito: chega um edital novo por ano e outros backups vão aparecer.
+INEX/solicitacoes*/
+INEX/globais/
+EDITAL */
+PLANO-TRABALHO/
+Planos de Trabalho*/
+AbilioShare/
+
+# EMISSOES/ e EMPENHOS/ NÃO entram na lista acima: têm arquivos versionados dentro
+# (info.toml e EMPENHOS/create_trace.jsonl). Lá o filtro é por extensão (*.pdf).

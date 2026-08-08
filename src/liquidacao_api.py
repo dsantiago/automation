@@ -28,127 +28,19 @@ e NÃO chama o passo 12 (wizard/save). Nada persiste de verdade sem o commit.
 from __future__ import annotations
 
 import copy
-import json
-from datetime import date, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
 
+from src.epublica_rest import Rest as _Rest
+from src.epublica_rest import apply_replace_properties as _apply_replace_properties
+from src.epublica_rest import br_money as _br_money
+from src.epublica_rest import load_trace, template as _template
+from src.epublica_rest import to_br as _to_br
+from src.epublica_rest import to_iso as _to_iso
+
 TRACE_PATH = Path(__file__).resolve().parent.parent / "EMPENHOS" / "create_trace.jsonl"
-
-
-# ---------------------------------------------------------------------------
-# Template loading (o trace é a fonte de verdade dos pojos)
-# ---------------------------------------------------------------------------
-
-def _load_trace() -> list[dict]:
-    with TRACE_PATH.open(encoding="utf-8") as fh:
-        return [json.loads(line) for line in fh]
-
-
-def _template(records: list[dict], method: str, url_contains: str, occurrence: int = 0):
-    """Retorna o request_body (parseado) da n-ésima requisição method+url_contains."""
-    seen = 0
-    for rec in records:
-        if rec["method"] != method or url_contains not in rec["url"]:
-            continue
-        if seen == occurrence:
-            return json.loads(rec["request_body"])
-        seen += 1
-    raise LookupError(f"template not found: {method} {url_contains} #{occurrence}")
-
-
-# ---------------------------------------------------------------------------
-# Formatação / valores
-# ---------------------------------------------------------------------------
-
-def _br_money(value) -> str:
-    """3200 -> '3.200,00' (formato brasileiro, 2 casas)."""
-    d = Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    s = f"{d:,.2f}"  # '3,200.00'
-    return s.replace(",", "X").replace(".", ",").replace("X", ".")
-
-
-def _to_iso(data: str) -> str:
-    """'06/07/2026' -> '2026-07-06'. Aceita já-ISO."""
-    if isinstance(data, (date, datetime)):
-        return data.strftime("%Y-%m-%d")
-    data = data.strip()
-    if "-" in data and len(data.split("-")[0]) == 4:
-        return data
-    return datetime.strptime(data, "%d/%m/%Y").strftime("%Y-%m-%d")
-
-
-def _to_br(data: str) -> str:
-    return datetime.strptime(_to_iso(data), "%Y-%m-%d").strftime("%d/%m/%Y")
-
-
-# ---------------------------------------------------------------------------
-# Aplicador de REPLACE_PROPERTY (o que o front-end faz com o retorno de serverActions)
-# ---------------------------------------------------------------------------
-
-def _apply_replace_properties(pojo: dict, actions: list[dict]) -> None:
-    """serverActions devolve uma lista de ações REPLACE_PROPERTY: cada uma tem
-    params.dstProperty (caminho, possivelmente pontuado) e params.valueProperty
-    (uma STRING JSON, ex: 'null', '"Não"', 'true', '{...}'). Replica o que o SPA
-    faz: seta pojo[dstProperty] = json.loads(valueProperty)."""
-    for act in actions:
-        if act.get("actionType") != "REPLACE_PROPERTY":
-            continue
-        params = act.get("params") or {}
-        dst = params.get("dstProperty")
-        raw = params.get("valueProperty")
-        if not dst:
-            continue
-        try:
-            value = json.loads(raw) if isinstance(raw, str) else raw
-        except (json.JSONDecodeError, TypeError):
-            value = raw
-        parts = dst.split(".")
-        node = pojo
-        for key in parts[:-1]:
-            nxt = node.get(key)
-            if not isinstance(nxt, dict):
-                nxt = {}
-                node[key] = nxt
-            node = nxt
-        node[parts[-1]] = value
-
-
-# ---------------------------------------------------------------------------
-# Cliente REST
-# ---------------------------------------------------------------------------
-
-class _Rest:
-    """Wrapper fino sobre httpx.Client que monta URLs /rest/{alias}/secure/... e
-    registra o status de cada passo."""
-
-    def __init__(self, client: httpx.Client, *, alias: str, exercicio, log: list):
-        self.client = client
-        self.alias = alias
-        self.exercicio = exercicio
-        self.log = log
-
-    def _url(self, resource: str) -> str:
-        return f"/rest/{self.alias}/secure/{resource}"
-
-    def call(self, name: str, method: str, resource: str, *, json_body=None):
-        url = self._url(resource)
-        params = {"exercicio": self.exercicio}
-        r = self.client.request(method, url, params=params, json=json_body)
-        entry = {"step": name, "status": r.status_code, "ok": r.is_success}
-        self.log.append(entry)
-        if not r.is_success:
-            entry["error"] = r.text[:1000]
-            raise RuntimeError(
-                f"[{name}] HTTP {r.status_code}: {r.text[:500]}"
-            )
-        # respostas podem ser JSON (dict/list) ou vazias
-        try:
-            return r.json()
-        except json.JSONDecodeError:
-            return r.text
 
 
 # ---------------------------------------------------------------------------
@@ -185,9 +77,9 @@ def criar_liquidacao(
     diversos_id, steps (lista status por passo), committed (bool) e, se commit,
     save_result.
     """
-    records = _load_trace()
+    records = load_trace(TRACE_PATH)
     log = steps_log if steps_log is not None else []
-    rest = _Rest(client, alias=alias, exercicio=exercicio, log=log)
+    rest = _Rest(client, alias=alias, exercicio=exercicio, log=log, auto_confirm=False)
 
     bare_numero = str(empenho_numero).split("/", 1)[0].strip()
     numero_int = int(bare_numero)

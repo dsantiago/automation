@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 
 from create_convenio import dismiss_blocking_dialogs, wait_ready as _wait_ready_impl
+from src.extract_inex import find_by_code
 from create_inex import (
     COMPRAS_BASE,
     INEX_DIR,
@@ -60,19 +61,23 @@ DOCUMENTOS_EXIGIDOS = [
 ]
 
 # Textos: (tipo_code, nome, source). nome callable recebe `data`.
-# source: ("edital",) = o próprio PDF do INEX; ("globais", "NNN") = INEX/globais/NNN *.pdf;
-#         ("inex", "<glob>") = arquivo na pasta do INEX.
+# O arquivo de cada texto é achado PELO PRÓPRIO CÓDIGO: o PDF é o que começa com
+# ele ("02.09 TERMO DE REFERENCIA (TR).pdf" → texto 02.09). Só o source diz ONDE
+# procurar:
+#   "pdf"     = o próprio PDF do INEX (é ele o texto; não leva prefixo no nome)
+#   "globais" = INEX/globais/<code> *.pdf   — comuns a todos os INEX do lote
+#   "inex"    = <pasta do INEX>/<code> *.pdf — específicos do fornecedor
 TEXTOS = [
-    ("02.06.05", lambda d: f"INEX {d['numero_inex']}", ("edital",)),
-    ("02.09", "TERMO DE REFERÊNCIA", ("globais", "109")),
-    ("02.12", "PARECER TÉCNICO", ("globais", "108")),
-    ("02.25", "ETP", ("globais", "105")),
-    ("02.26", "DFD", ("globais", "102")),
-    ("02.28", "RAZÃO DE ESCOLHA DO CONTRATADO", ("inex", "JUSTIFICATIVA*FORNECEDOR*.pdf")),
-    ("02.30", "COMPROVAÇÃO DE HABILITAÇÃO", ("inex", "COMPROVA*HABILITA*.pdf")),
-    ("02.31", "JUSTIFICATIVA DE PREÇO", ("globais", "106")),
-    ("02.32", "AUTORIZAÇÃO DA AUTORIDADE COMPETENTE", ("globais", "101")),
-    ("02.34", "JUSTIFICATIVA DA INEX", ("globais", "107")),
+    ("02.06.05", lambda d: f"INEX {d['numero_inex']}", "pdf"),
+    ("02.09", "TERMO DE REFERÊNCIA", "globais"),
+    ("02.12", "PARECER TÉCNICO", "globais"),
+    ("02.25", "ETP", "globais"),
+    ("02.26", "DFD", "globais"),
+    ("02.28", "RAZÃO DE ESCOLHA DO CONTRATADO", "inex"),
+    ("02.30", "COMPROVAÇÃO DE HABILITAÇÃO", "inex"),
+    ("02.31", "JUSTIFICATIVA DE PREÇO", "globais"),
+    ("02.32", "AUTORIZAÇÃO DA AUTORIDADE COMPETENTE", "globais"),
+    ("02.34", "JUSTIFICATIVA DA INEX", "globais"),
 ]
 
 # Overridden by INFO.toml via process_compra()
@@ -165,6 +170,37 @@ def _set_enum_by_text(page, label, text):
     )
     if res != "OK":
         raise RuntimeError(f"Select {label!r}={text!r}: {res}")
+
+
+def _set_enum_by_key(page, key, text, *, only_if_empty=False):
+    """Enum (select) localizado pela CHAVE do formly, não pelo label.
+
+    O e-Publica renderiza cada campo num wrapper `formly_{n}_{tipo}_{chave}_{i}`
+    (ex.: `formly_2_enum_tipoContrato_7`) — a chave vem do backend
+    (`GET .../movimento/fields`) e é estável; o LABEL não é. Na v3.27 o label de
+    `tipoContrato` virou "Tipo de envio" e um campo novo (`formaEntrega`) passou a
+    se chamar "Tipo" — quem buscava por label pegava o campo errado.
+
+    `only_if_empty=True` respeita o que o próprio sistema já preencheu (ex.: campos
+    herdados do Processo ao entrar pelo "Contratar").
+
+    Preferir esta função a `_set_enum_by_text` em telas já mapeadas por chave.
+    """
+    res = page.evaluate(
+        """(arg) => { const {key,text,onlyIfEmpty}=arg;
+        const w=document.querySelector('[id*="_enum_'+key+'_"]'); if(!w) return 'NO_FIELD';
+        const s=w.querySelector('select'); if(!s) return 'NO_SELECT';
+        // AngularJS usa "? undefined:undefined ?" como valor da opção fantasma
+        if(onlyIfEmpty && s.value && !s.value.startsWith('?')) return 'KEPT';
+        const opt=[...s.options].find(o => o.text.trim()===text); if(!opt) return 'NO_OPT:'+[...s.options].map(o=>o.text.trim()).join('|');
+        s.value=opt.value; s.dispatchEvent(new Event('change',{bubbles:true}));
+        return s.options[s.selectedIndex].text.trim()===text ? 'OK' : 'BAD';
+        }""",
+        {"key": key, "text": text, "onlyIfEmpty": only_if_empty},
+    )
+    if res not in ("OK", "KEPT"):
+        raise RuntimeError(f"Enum {key!r}={text!r}: {res}")
+    return res
 
 
 def _set_date(page, id_substr, value):
@@ -399,22 +435,21 @@ def _confirm_atencao_all(page, *, timeout_s: float = 12) -> bool:
 # File resolution for Textos uploads
 # ---------------------------------------------------------------------------
 
-def _resolve_file(source, data) -> Path:
-    kind = source[0]
-    if kind == "edital":
+def _resolve_file(code, source, data) -> Path:
+    """O PDF do texto <code> é o que começa com o código, na pasta indicada."""
+    if source == "pdf":
         return Path(data["pdf_path"])
-    if kind == "globais":
-        matches = sorted((INEX_DIR / "globais").glob(f"{source[1]} *.pdf"))
-        if not matches:
-            raise RuntimeError(f"globais: arquivo {source[1]} *.pdf não encontrado")
-        return matches[0]
-    if kind == "inex":
+    if source == "globais":
+        folder = INEX_DIR / "globais"
+    elif source == "inex":
         folder = Path(data["folder"])
-        matches = sorted(folder.glob(source[1]))
-        if not matches:
-            raise RuntimeError(f"INEX: arquivo {source[1]} não encontrado em {folder}")
-        return matches[0]
-    raise RuntimeError(f"Fonte de arquivo desconhecida: {source!r}")
+    else:
+        raise RuntimeError(f"Fonte de arquivo desconhecida: {source!r}")
+
+    fpath = find_by_code(folder, code)
+    if not fpath:
+        raise RuntimeError(f"Texto {code}: nenhum '{code} *.pdf' em {folder}")
+    return fpath
 
 
 # ---------------------------------------------------------------------------
@@ -825,7 +860,7 @@ def textos(page, rid, data):
         raise RuntimeError("Textos: não consegui obter o parent da textosTable")
     for code, nome_spec, source in TEXTOS:
         nome = nome_spec(data) if callable(nome_spec) else nome_spec
-        fpath = _resolve_file(source, data)
+        fpath = _resolve_file(code, source, data)
         console.print(f"       [dim]· texto {code} → {fpath.name}[/dim]")
         _add_texto(page, texto_parent, code, nome, fpath)
 

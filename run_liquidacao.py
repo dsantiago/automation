@@ -46,7 +46,8 @@ from rich.table import Table
 from create_liquidacao import diversos_numero_text, parcela_index
 from src.api import make_client, session_from_page
 from src.extract_empenho import process_pdf
-from src.liquidacao_api import _load_trace, _template, criar_liquidacao
+from src.epublica_rest import load_trace, template as _template
+from src.liquidacao_api import TRACE_PATH, criar_liquidacao
 from src.login import ALIAS, login
 
 console = Console()
@@ -126,7 +127,7 @@ def build_items(info: dict, limit: int | None) -> list[dict]:
 def existing_dates(client, exercicio, bare_numero: str, numero_int: int) -> set[str]:
     """Datas ISO das Liquidações (EMPENHO_LIQUIDACAO) já existentes para este empenho.
     Reusa o template de busca do trace, trocando só o valor da busca simples."""
-    tpl = copy.deepcopy(_template(_load_trace(), "POST", "empenhoLiquidacao/listAll"))
+    tpl = copy.deepcopy(_template(load_trace(TRACE_PATH), "POST", "empenhoLiquidacao/listAll"))
     tpl["searchBean"]["searchProperties"]["simple"]["value"] = bare_numero
     r = client.post(
         f"/rest/{ALIAS}/secure/empenhoLiquidacao/listAll",

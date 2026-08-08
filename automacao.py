@@ -7,7 +7,7 @@ roda sozinha, exatamente como `uv run <script>`. O launcher pergunta os parâmet
 própria TUI (você não precisa lembrar nenhuma flag) e chama, in-process, o `main(argv)`
 de cada script. O INEX NÃO entra aqui — é fluxo guiado próprio (`uv run inex.py`).
 
-  1 Liquidação de Empenho   EMPENHOS/                    create_liquidacao.py
+  1 Liquidação de Empenho   EMPENHOS/                    run_liquidacao.py (HTTP)
   2 Convênio                EMISSOES/                    create_convenio.py
   3 Anexos                  EMISSOES/ + PLANO-TRABALHO/  create_anexos.py
   4 Vincular Texto          EMISSOES/                    link_texto.py

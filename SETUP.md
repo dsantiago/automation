@@ -89,19 +89,106 @@ browser = p.chromium.launch(headless=False)
 browser = p.chromium.launch(headless=True)
 ```
 
-## Why is a browser engine required?
+## Why is a browser engine still required?
 
-The e-Publica site is an **AngularJS single-page application (SPA)**. All forms, modals, and data are rendered dynamically by JavaScript in the browser. There is no public API or static HTML to POST to.
+The e-Publica site is an **AngularJS single-page application (SPA)**. The SPA talks to a
+REST backend (`/epublica/rest/{alias}/secure/...`) — there IS an API, it just isn't public
+or documented. Chamar esse backend direto é mais rápido e muito mais resiliente do que
+dirigir o DOM, e é para lá que os fluxos estão migrando (ver "Migração para HTTP").
 
-The automation relies on browser-level interactions:
+O navegador continua necessário por **um** motivo: **o login**. Os endpoints de
+autenticação têm proteção anti-bot que barra httpx/curl_cffi (a criptografia da senha é
+replicável; o gate comportamental não). Então o padrão é:
 
-- Typing into fields with `press_sequentially()` (required for AngularJS ng-model updates)
-- Double-clicking table rows to trigger edit mode
-- Interacting with custom dropdowns (ui-select, chosen)
-- Handling modal dialogs (search, confirmation)
-- Waiting for Angular to render DOM elements asynchronously
+```python
+login(page)                       # Playwright, headless
+sess   = session_from_page(page)  # lê o JWT do localStorage
+client = make_client(page, alias=ALIAS)
+browser.close()                   # daqui pra frente é 100% HTTP
+```
 
-**Without a browser engine, none of this is possible.** Playwright's Chromium runs the full JavaScript engine just like a real browser, but can operate invisibly in headless mode — no monitor or display required.
+Os fluxos ainda não migrados continuam dirigindo o DOM e dependem de interações de
+navegador: `press_sequentially()` (para o ng-model do AngularJS commitar), duplo clique em
+linha de tabela, dropdowns customizados (ui-select, chosen), modais e espera pela
+renderização assíncrona do Angular.
+
+## Migração para HTTP
+
+Estado atual:
+
+| Fluxo | Caminho |
+|---|---|
+| Liquidação de Empenho | **HTTP** (`run_liquidacao.py` + `src/liquidacao_api.py`), paralelo |
+| INEX — os 5 passos | **HTTP** (`inex.py` + `src/inex_api.py`), paralelo por INEX |
+| Convênio, Anexos, Vincular/Publicar Texto | Playwright |
+
+O INEX completo (Solicitação → Inexigibilidade → Liberar → Homologação → Contratação)
+caiu de **~440 s para ~60 s por INEX**, e `--workers N` agora distribui os INEX entre N
+threads (antes cada worker era um Chromium inteiro). O que continua lento é servidor: o
+Liberar sozinho leva ~35 s do lado do e-Publica.
+
+Peças de apoio:
+
+- `src/api.py` — ponte da sessão: `session_from_page`, `make_client` (→ `EpublicaClient`,
+  que carrega alias/exercício) e `attach_capture` (grava req+resp dos XHR em JSONL).
+- `src/epublica_rest.py` — núcleo comum: trace-como-template, formatação BR,
+  `REPLACE_PROPERTY` e o wrapper `Rest`.
+- Traces capturados: `EMPENHOS/create_trace.jsonl`, `INEX/inex_trace.jsonl`. **São
+  obrigatórios** — sem eles os fluxos HTTP falham com `FileNotFoundError` logo na primeira
+  chamada. Quem for rodar o projeto em outra máquina precisa recebê-los junto (regenerá-los
+  exige credenciais, o navegador e executar um fluxo de verdade — ver `capture_trace.py`).
+- `slim_trace.py` poda e anonimiza um trace recém-capturado para poder versioná-lo:
+  descarta o que não é template, deduplica, remove os corpos de resposta que ninguém lê e
+  troca CPF/CNPJ por pseudônimos estáveis. **Rode sempre depois de recapturar** — a captura
+  crua traz listas inteiras de fornecedores e pessoas do município nas respostas de
+  `listAll`. O `.jsonl.orig` que ele deixa é o backup cru e está no `.gitignore`.
+
+      uv run slim_trace.py INEX/inex_trace.jsonl --keep-response tiporegistro/listAll \
+        --keep-doc 02.362.976/0001-30 --mask-text "<nome do fornecedor>"
+      uv run slim_trace.py EMPENHOS/create_trace.jsonl --keep-doc 02.362.976/0001-30
+
+**Receita para migrar um passo:** capturar o fluxo real com `uv run capture_trace.py
+<destino>.jsonl` (abre o navegador logado com o gravador ligado — você executa o fluxo na
+mão), ler no trace a sequência de chamadas, replicá-la com httpx usando os `request_body`
+como templates, e validar com `commit=False` antes de persistir.
+
+⚠️ A captura precisa ser do **tráfego do SPA**: os fluxos já migrados falam HTTP direto e
+não passam pelo navegador, então não há como gravar um trace novo a partir de um run
+nosso. O `capture_trace.py` recusa sobrescrever um arquivo existente, justamente para não
+destruir o trace em uso.
+
+**Soft-validation ("Atenção"):** quando uma regra pede confirmação o servidor responde
+**409** com uma lista de objetos `CONFIRM`; o reenvio é a MESMA requisição acrescida do
+header `x-epublica-confirms` (o JSON da lista, URL-encoded, com `confirmed: true`).
+O `Rest.call` faz isso sozinho — é o equivalente HTTP de clicar nos modais de Atenção.
+
+## Convenções das pastas de dados (INEX)
+
+`INEX/solicitacoes/` guarda uma pasta por INEX. **Só entram no processamento as pastas cujo
+nome começa com `INEX`** (`find_inex_pdfs`) — as auxiliares (`CORRIGIR`, `PARECERISTAS`,
+`DOCs …`) ficam de fora automaticamente.
+
+Isso também dá o mecanismo de desativação: prefixar a pasta com algo — a convenção é
+**`BROKEN - INEX 043-2026 …`** — tira aquele INEX de todos os passos sem apagar nada. Para
+reativar, basta remover o prefixo. (Uso real: um INEX cujo PDF de contrato é só imagem, do
+qual o pdfplumber não extrai número nem CNPJ.)
+
+Dentro de cada pasta, **os anexos levam o código do texto na frente do nome** — é esse
+código que faz o de-para com o e-Publica (`find_by_code`):
+
+| arquivo | vira o texto |
+|---|---|
+| `INEX 041-2026 - EDITAL ….pdf` | 02.06.05 (é o PDF do próprio INEX — **sem** código no nome; é por ele que a pasta é descoberta) |
+| `02.28 JUSTIFICATIVA FORNECEDOR ….pdf` | 02.28 |
+| `02.30 COMPROVAÇÃO DE HABILITAÇÃO ….pdf` | 02.30 |
+| `03.01 CONTRATO ….pdf` | 03.01 (contrato, Passo 5) |
+
+Os textos comuns a todo o lote ficam em `INEX/globais/`, com a mesma regra (`02.09 …`,
+`02.12 …`, `02.25 …`, `02.26 …`, `02.31 …`, `02.32 …`, `02.34 …`). Remessas chegam às vezes
+sem os prefixos — nesse caso renomeie os arquivos, não o código.
+
+As pastas de dados não são versionadas (ver `.gitignore`): o repositório guarda o
+`info.toml` de cada lote e os traces anonimizados.
 
 ## Cross-platform compatibility
 
@@ -121,18 +208,25 @@ de suporte (sem `argparse`) ficam em `src/`.
 ```
 Abilio/
 ├── .env                    # Credenciais (não commitado)
-├── inex.py                 # Entrypoint: fluxo INEX (menu guiado de 5 passos)
+├── automacao.py            # Launcher TUI das automações isoladas
+├── inex.py                 # Entrypoint: fluxo INEX (menu guiado de 6 passos)
 ├── create_convenio.py      # Entrypoint: convênios (+ helpers compartilhados)
 ├── create_anexos.py        # Entrypoint: anexos de convênio
-├── create_liquidacao.py    # Entrypoint: liquidação de empenho
+├── run_liquidacao.py       # Entrypoint: liquidação de empenho (HTTP, paralelo)
+├── create_liquidacao.py    # Legado (Playwright): só exporta helpers p/ run_liquidacao.py
 ├── create_inex.py          # Entrypoint/back-end: Solicitação INEX (helpers)
 ├── link_texto.py           # Entrypoint: vincular textos
 ├── publish_texto.py        # Entrypoint: publicar textos
+├── capture_trace.py        # Grava um trace novo dirigindo a UI no navegador
+├── slim_trace.py           # Poda e anonimiza um trace para poder versionar
 ├── src/                    # Módulos de suporte (sem argparse)
 │   ├── config.py           # Cfg + load_cfg(INEX/info.toml)
 │   ├── ui.py               # Fachada: reexporta helpers de create_*/create_convenio
-│   ├── session.py          # Runner: login-once, workers, resumo rich
-│   ├── lookup.py           # Localização cross-step (solicitação/processo)
+│   ├── session.py          # Runner: login → JWT → browser.close() → threads
+│   ├── api.py              # Ponte sessão Playwright → httpx (JWT) + attach_capture
+│   ├── epublica_rest.py    # Núcleo REST comum (template, Rest, confirms)
+│   ├── inex_api.py         # INEX via HTTP (os 5 passos)
+│   ├── liquidacao_api.py   # Liquidação via HTTP (wizard replay)
 │   ├── login.py            # Login + seleção de entidade (FCI)
 │   ├── extract_inex.py     # Extração de PDF — INEX
 │   ├── extract_pdf.py      # Extração de PDF — convênio
@@ -140,11 +234,12 @@ Abilio/
 │   ├── create_processo.py  # Back-end INEX: Processo (Inexigibilidade)
 │   └── steps/              # Um módulo por passo do menu
 │       ├── solicitacao.py · inexigibilidade.py · liberar.py
-│       └── homologacao.py · contratacao.py (stub)
+│       └── homologacao.py · contratacao.py · tudo.py
 ├── INEX/                   # Dados do fluxo INEX
 │   ├── info.toml           # Config do lote (test, emissao, códigos…)
-│   ├── solicitacoes/<caso>/INEX*EDITAL*.pdf
-│   └── globais/NNN *.pdf   # Documentos globais enviados como Textos
+│   ├── inex_trace.jsonl    # Templates dos payloads (anonimizado; obrigatório)
+│   ├── solicitacoes/INEX*/ # um PDF de INEX por pasta + anexos (02.28, 02.30, 03.01)
+│   └── globais/NN.NN *.pdf # Documentos globais enviados como Textos
 ├── EMISSOES/ · EMPENHOS/   # Dados dos outros fluxos (cada um com info.toml)
 ├── pyproject.toml          # Dependências
 └── uv.lock                 # Versões travadas

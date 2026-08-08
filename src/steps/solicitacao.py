@@ -3,51 +3,43 @@
 A liberação fica aqui porque o Passo 2 (Inexigibilidade) só vincula itens de uma
 solicitação LIBERADA — e a busca cross-step (find_solicitacao_numero) casa só
 linhas LIBERADA.
+
+MIGRADO PARA HTTP — ver `src/inex_api.py::criar_solicitacao`. As duas grids (itens e
+despesas) viraram rascunhos server-side (`draft` → `draft-update`), e as duas lupas
+(material, despesa) viraram `listAll` com match pelo código.
 """
-from src.session import console
-from src.ui import (
-    add_despesa,
-    add_item,
-    click_proximo,
-    dismiss_blocking_dialogs,
-    fill_step1,
-    gerar_and_verify,
-    liberar_solicitacao,
-    open_new_compra,
-    open_table,
-    _read_solic_numero,
-)
+from create_inex import brl_input, build_descricao, complemento
+from src.inex_api import criar_solicitacao
+from src.session import console, get_emissao
 
 
-def process_one(page, data, cfg, dates) -> str:
-    emissao = dates.get("emissao") or cfg.emissao
-    dismiss_blocking_dialogs(page)
-
-    console.print("  [dim]→ Abrindo tabela de Solicitações…[/dim]")
-    open_table(page)
-
-    console.print("  [dim]→ Novo → Compra/Contratação…[/dim]")
-    open_new_compra(page)
+def process_one(page, data, cfg, dates, *, client) -> str:  # noqa: ARG001 — page: assinatura comum do runner
+    emissao = get_emissao(data, cfg, dates)
+    itens = [
+        {
+            "complemento": complemento(item),
+            "quantidade": item["quantidade"],
+            "valor_unit": brl_input(item["valor_unit"]),
+        }
+        for item in data["itens"]
+    ]
 
     console.print(
-        f"  [dim]→ Passo 1 — Centro {cfg.centro_custo} · Descrição ({data['documento']})…[/dim]"
+        f"  [dim]→ Solicitação · centro {cfg.centro_custo} · {len(itens)} itens · "
+        f"despesa {cfg.despesa}…[/dim]"
     )
-    fill_step1(page, data, emissao)
+    res = criar_solicitacao(
+        client,
+        descricao=build_descricao(data),
+        emissao=emissao,
+        centro_custo=cfg.centro_custo,
+        material=cfg.material,
+        despesa=cfg.despesa,
+        itens=itens,
+        valor_total=data["valor_total"],
+        commit=True,
+        liberar=True,
+    )
 
-    console.print(f"  [dim]→ Próximo → Itens ({len(data['itens'])} itens)…[/dim]")
-    click_proximo(page)
-    for item in data["itens"]:
-        add_item(page, item)
-
-    console.print("  [dim]→ Próximo → Despesas…[/dim]")
-    click_proximo(page)
-    add_despesa(page, data["valor_total"])
-
-    console.print("  [dim]→ Gerar…[/dim]")
-    rid = gerar_and_verify(page, data["numero_inex"])
-
-    console.print("  [dim]→ Liberar solicitação (Movimentos → Liberar)…[/dim]")
-    liberar_solicitacao(page, rid, data)
-    numero = _read_solic_numero(page)
-    console.print(f"  [green]✓ Solicitação liberada[/green] [dim]({numero or '?'})[/dim]")
-    return numero or "liberado"
+    console.print(f"  [green]✓ Solicitação liberada[/green] [dim]({res['numero']})[/dim]")
+    return res["numero"] or "liberado"

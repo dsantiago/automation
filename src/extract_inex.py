@@ -284,6 +284,7 @@ def process_pdf(path: Path) -> dict:
         "valor_extenso": None,
         "itens": [],
         "justificativa": None,
+        "emissao": None,
         "extraction_errors": errors,
     }
 
@@ -326,6 +327,10 @@ def process_pdf(path: Path) -> dict:
         errors.append("itens: nenhuma linha de tabela reconhecida")
 
     result["justificativa"] = extract_justificativa(text)
+
+    # Data de emissão: fecho "Itajaí SC, 13 de julho de 2026". Opcional — o
+    # src/session.py::get_emissao aceita a data digitada ou a do info.toml.
+    result["emissao"] = extract_data_extenso(text)
     if result["justificativa"] is None:
         errors.append("justificativa: no match for 'JUSTIFICATIVA:'")
 
@@ -336,6 +341,38 @@ def process_pdf(path: Path) -> dict:
 # Contrato (Passo 5 — Contratação)
 # ---------------------------------------------------------------------------
 
+_MESES = {
+    "janeiro": 1, "fevereiro": 2, "março": 3, "marco": 3, "abril": 4, "maio": 5,
+    "junho": 6, "julho": 7, "agosto": 8, "setembro": 9, "outubro": 10,
+    "novembro": 11, "dezembro": 12,
+}
+
+# Fecho dos documentos: "Itajaí SC, 13 de julho de 2026" (INEX) e
+# "Itajaí (SC), 2 de junho de 2026." (contrato).
+DATA_EXTENSO_RE = re.compile(
+    r'Itaja[íi]\s*[/(]?\s*SC\s*[)]?\s*,\s*(\d{1,2})\s+de\s+([a-zçã]+)\s+de\s+(\d{4})', re.I
+)
+
+
+def extract_data_extenso(text: str) -> str | None:
+    """Data por extenso do FECHO do documento → 'dd/mm/aaaa'.
+
+    Usa a ÚLTIMA ocorrência: o nome da cidade aparece várias vezes no corpo
+    (endereço, foro, "editais promovidos pelo município de Itajaí"), mas a data de
+    assinatura está no fecho, depois do "E, por estarem assim justas e contratadas".
+    """
+    ultimo = None
+    for m in DATA_EXTENSO_RE.finditer(text):
+        ultimo = m
+    if not ultimo:
+        return None
+    dia, mes_nome, ano = ultimo.groups()
+    mes = _MESES.get(mes_nome.lower())
+    if not mes:
+        return None
+    return f"{int(dia):02d}/{mes:02d}/{ano}"
+
+
 def extract_contrato_numero(text: str) -> str | None:
     """Número do contrato, ex.: 'CONTRATO Nº 054/2026' → '054/2026'."""
     m = CONTRATO_NUM_RE.search(text)
@@ -343,10 +380,22 @@ def extract_contrato_numero(text: str) -> str | None:
 
 
 def extract_contrato_documento(text: str) -> str | None:
-    """CNPJ/CPF do CONTRATADO, pela estrutura do contrato: a FCI é a CONTRATANTE
-    (1ª parte) e o contratado é a CONTRATADA (2ª parte). O documento fica no
-    trecho 'CONTRATANTE, e <nome> ... CNPJ <doc> ... denominada CONTRATAD[AO]';
-    o da FCI vem antes de 'CONTRATANTE', então fica de fora."""
+    """CNPJ/CPF do CONTRATADO, pela ESTRUTURA do contrato — sem documento hardcoded.
+
+    A FCI é a CONTRATANTE (1ª parte) e o credor é a CONTRATADA (2ª parte). O corte é
+    o FIM da qualificação da contratante — 'doravante denominada … CONTRATANTE.' —,
+    não o começo dela: o primeiro CNPJ que aparece DEPOIS desse fecho é o do
+    contratado. Ancorar no começo ('CONTRATANTE … CONTRATADO') pegava o CNPJ da
+    própria FCI nos contratos que rotulam as partes com 'CONTRATANTE:' / 'CONTRATADO(A):'.
+
+    Se o fecho não existir, cai para o trecho entre CONTRATANTE e CONTRATAD[AO].
+    """
+    fecho = re.search(r'denominad[oa][^.]{0,40}?CONTRATANTE\s*\.', text, re.I)
+    if fecho:
+        resto = text[fecho.end():]
+        m = CNPJ_RE.search(resto) or CPF_RE.search(resto)
+        if m:
+            return m.group(0)
     seg = re.search(r'CONTRATANTE\b(.*?)\bCONTRATAD[AO]\b', text, re.S | re.I)
     if not seg:
         return None
@@ -364,6 +413,7 @@ def process_contrato(path: Path) -> dict:
         "folder": str(path.parent),
         "numero": None,
         "documento": None,
+        "assinatura": None,
         "extraction_errors": errors,
     }
     try:
@@ -380,16 +430,33 @@ def process_contrato(path: Path) -> dict:
         errors.append("numero: no match for 'CONTRATO Nº NNN/YYYY'")
 
     result["documento"] = extract_contrato_documento(text)
+
+    # Data de assinatura: fecho "Itajaí (SC), 2 de junho de 2026." É opcional —
+    # quem consome (src/session.py::get_assinatura) aceita a data digitada no lugar.
+    result["assinatura"] = extract_data_extenso(text)
     if result["documento"] is None:
         errors.append("documento: no CNPJ/CPF (contratado) found")
 
     return result
 
 
-def find_contrato_pdf(folder: Path) -> Path | None:
-    """Acha o PDF do contrato (CONTRATO*.pdf) na pasta do INEX."""
-    matches = sorted(Path(folder).glob("CONTRATO*.pdf"))
+CONTRATO_CODE = "03.01"  # código do texto do contrato (Passo 5)
+
+
+def find_by_code(folder: Path, code: str) -> Path | None:
+    """Acha o PDF de um texto pelo código no início do nome.
+
+    Convenção do projeto: todo anexo é nomeado com o código do texto na frente
+    ('02.09 TERMO DE REFERENCIA (TR).pdf' → texto 02.09). É o de-para inteiro:
+    o código manda, o resto do nome é livre.
+    """
+    matches = sorted(Path(folder).glob(f"{code} *.pdf"))
     return matches[0] if matches else None
+
+
+def find_contrato_pdf(folder: Path) -> Path | None:
+    """Acha o PDF do contrato ('03.01 *.pdf') na pasta do INEX."""
+    return find_by_code(Path(folder), CONTRATO_CODE)
 
 
 # ---------------------------------------------------------------------------
@@ -401,7 +468,10 @@ def find_inex_pdfs() -> list[Path]:
     if not SOLICITACOES.exists():
         return pdfs
     for folder in sorted(SOLICITACOES.iterdir()):
-        if not folder.is_dir():
+        # Só pastas de INEX entram: as auxiliares (DOCs …, PARECERISTAS, CORRIGIR) ficam
+        # de fora, e prefixar uma pasta — 'BROKEN - INEX 043-2026 …' — a tira de todas as
+        # execuções sem precisar apagar nada. Para reativar, é só remover o prefixo.
+        if not folder.is_dir() or not folder.name.upper().startswith("INEX"):
             continue
         matches = sorted(folder.glob("INEX*EDITAL*.pdf"))
         if matches:

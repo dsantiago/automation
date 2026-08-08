@@ -59,7 +59,21 @@ def session_from_page(page) -> dict:
     )
 
 
-def make_client(page, *, alias: str, base_url: str = REST_BASE, **kwargs) -> httpx.Client:
+class EpublicaClient(httpx.Client):
+    """httpx.Client que carrega o contexto da sessão (alias, exercício, token).
+
+    Assim quem recebe o cliente não precisa receber `exercicio`/`alias` em paralelo
+    — e esses valores não podem divergir do token que autentica as chamadas.
+    """
+
+    def __init__(self, *args, alias: str, session: dict, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.alias = alias
+        self.exercicio = session.get("exercicio")
+        self.session_info = session
+
+
+def make_client(page, *, alias: str, base_url: str = REST_BASE, **kwargs) -> EpublicaClient:
     """Cria um httpx.Client síncrono já autenticado (Bearer + session id) a partir da sessão logada.
 
     Uso:
@@ -78,44 +92,122 @@ def make_client(page, *, alias: str, base_url: str = REST_BASE, **kwargs) -> htt
     if sess.get("session_id"):
         headers["x-epublica-session-id"] = sess["session_id"]
     headers.update(kwargs.pop("headers", {}))
-    return httpx.Client(
+    return EpublicaClient(
+        alias=alias,
+        session=sess,
         base_url=base_url,
         headers=headers,
-        timeout=kwargs.pop("timeout", 60.0),
+        timeout=kwargs.pop("timeout", 120.0),  # o Liberar do INEX leva ~35s no servidor
         follow_redirects=kwargs.pop("follow_redirects", True),
         **kwargs,
     )
 
 
-def attach_capture(page, out_path: str | Path) -> None:
+def attach_capture(page, out_path: str | Path, *, with_response: bool = False):
     """Registra listeners que gravam (em JSONL) as requisições XHR/fetch ao backend.
 
     Ferramenta de descoberta: rode um fluxo no Playwright com isto ligado e depois inspecione
     o arquivo para achar os endpoints REST que sustentam cada tela (listagem, lupa, gerar...).
+
+    `with_response=True` grava também o CORPO da resposta — indispensável para replicar um
+    wizard stateful, porque é de lá que saem os ids que precisam ser encadeados entre os
+    passos (internalId, ids de lupa, draftTaskId...). Nesse modo o handler apenas GUARDA o
+    objeto response: ler o corpo dentro do handler destrói o contexto no modo sync. Os
+    corpos são lidos no `flush()`, que deve ser chamado ao fim do fluxo e ANTES de fechar
+    o browser.
+
+    Retorna `flush()`: no modo streaming ele só fecha o arquivo; com `with_response` ele
+    escreve o arquivo inteiro. Chamar `flush()` é seguro (idempotente) nos dois modos.
     """
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    fh = out.open("w", encoding="utf-8")
+
+    # Cabeçalhos que o SPA usa como protocolo (e não como transporte): é neles que
+    # viaja, por exemplo, a confirmação de uma soft-validation reenviada (o corpo do
+    # reenvio é idêntico ao da 1ª tentativa que voltou 409/CONFIRM).
+    _SKIP_HEADERS = {
+        "authorization", "cookie", "accept-encoding", "accept-language", "user-agent",
+        "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "sec-fetch-dest",
+        "sec-fetch-mode", "sec-fetch-site", "connection", "content-length", "host",
+    }
+
+    def interesting(req) -> bool:
+        return req.resource_type in ("xhr", "fetch") and "e-publica.net" in req.url
+
+    def headers_of(req) -> dict:
+        try:
+            return {k: v for k, v in (req.headers or {}).items() if k.lower() not in _SKIP_HEADERS}
+        except Exception:
+            return {}
+
+    def post_data(req):
+        try:
+            return req.post_data
+        except Exception:
+            return None
+
+    if not with_response:
+        fh = out.open("w", encoding="utf-8")
+
+        def on_response(response) -> None:
+            req = response.request
+            if not interesting(req):
+                return
+            rec = {
+                "method": req.method,
+                "url": req.url,
+                "status": response.status,
+                "resource_type": req.resource_type,
+                "request_body": post_data(req),
+            }
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            fh.flush()
+
+        page.on("response", on_response)
+
+        def flush() -> Path:
+            if not fh.closed:
+                fh.close()
+            return out
+
+        return flush
+
+    collected: list[tuple] = []
 
     def on_response(response) -> None:
         req = response.request
-        if req.resource_type not in ("xhr", "fetch"):
-            return
-        if "e-publica.net" not in req.url:
-            return
-        post = None
-        try:
-            post = req.post_data
-        except Exception:
-            pass
-        rec = {
-            "method": req.method,
-            "url": req.url,
-            "status": response.status,
-            "resource_type": req.resource_type,
-            "request_body": post,
-        }
-        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        fh.flush()
+        if interesting(req):
+            collected.append(
+                (req.method, req.url, response.status, post_data(req), headers_of(req), response)
+            )
 
     page.on("response", on_response)
+
+    def flush() -> Path:
+        with out.open("w", encoding="utf-8") as fh:
+            for method, url, status, post, headers, resp in collected:
+                body = None
+                try:
+                    ct = (resp.headers or {}).get("content-type", "")
+                    if "json" in ct or "text" in ct:
+                        body = resp.text()
+                except Exception as e:  # noqa: BLE001 — resposta já descartada pelo browser
+                    body = f"<err: {e}>"
+                fh.write(
+                    json.dumps(
+                        {
+                            "method": method,
+                            "url": url,
+                            "status": status,
+                            "request_headers": headers,
+                            "request_body": post,
+                            "response_body": body,
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+        collected.clear()
+        return out
+
+    return flush
