@@ -25,9 +25,11 @@ Run as a script to print all extractions:
 import re
 import sys
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pdfplumber
+from pypdf import PdfReader
 
 SOLICITACOES = Path("INEX/solicitacoes")
 
@@ -328,9 +330,10 @@ def process_pdf(path: Path) -> dict:
 
     result["justificativa"] = extract_justificativa(text)
 
-    # Data de emissão: fecho "Itajaí SC, 13 de julho de 2026". Opcional — o
-    # src/session.py::get_emissao aceita a data digitada ou a do info.toml.
-    result["emissao"] = extract_data_extenso(text)
+    # Data de emissão: o selo gov.br manda; sem selo, cai no fecho "Itajaí SC, 13 de
+    # julho de 2026". Opcional — o src/session.py::get_data_inex aceita a data digitada
+    # ou a do info.toml.
+    result["emissao"] = extract_data_selo(path) or extract_data_extenso(text)
     if result["justificativa"] is None:
         errors.append("justificativa: no match for 'JUSTIFICATIVA:'")
 
@@ -371,6 +374,63 @@ def extract_data_extenso(text: str) -> str | None:
     if not mes:
         return None
     return f"{int(dia):02d}/{mes:02d}/{ano}"
+
+
+# Instante da assinatura no PDF: "D:20260621133730-03'00'" (o fuso é opcional).
+DATA_SELO_RE = re.compile(
+    r"D:(\d{14})(?:(Z|[+-])(\d{2})'?(\d{2})'?)?"
+)
+
+
+def _parse_selo(valor: str) -> datetime | None:
+    """`/M` do dicionário de assinatura → datetime ciente do fuso (UTC quando ausente)."""
+    m = DATA_SELO_RE.match(str(valor).strip())
+    if not m:
+        return None
+    try:
+        base = datetime.strptime(m.group(1), "%Y%m%d%H%M%S")
+    except ValueError:
+        return None
+    sinal, hh, mm = m.group(2), m.group(3), m.group(4)
+    if sinal in (None, "Z"):
+        return base.replace(tzinfo=timezone.utc)
+    delta = timedelta(hours=int(hh), minutes=int(mm))
+    return base.replace(tzinfo=timezone(-delta if sinal == "-" else delta))
+
+
+def extract_data_selo(path: Path) -> str | None:
+    """Data do selo gov.br → 'dd/mm/aaaa' (None se o PDF não for assinado).
+
+    O carimbo VISÍVEL do gov.br é imagem — o pdfplumber não enxerga nada dele. Mas o
+    gov.br também assina o PDF de verdade, e o instante fica no campo `/M` do dicionário
+    `/Sig`, no formato "D:YYYYMMDDHHMMSS±HH'MM'". Ler dali é imune a OCR, a mudança de
+    layout do selo e a recorte da imagem.
+
+    Um documento pode ter VÁRIOS selos — o contrato costuma trazer o do fornecedor e,
+    dias depois, a contra-assinatura da FCI. Vale a MAIS RECENTE: só a partir dela o
+    documento está assinado por todas as partes. A comparação é por instante (o fuso
+    entra na conta), não pelo texto cru.
+
+    Nunca levanta: PDF sem assinatura, criptografado ou corrompido devolve None e quem
+    chama cai no fecho por extenso (ver extract_data_extenso).
+    """
+    try:
+        campos = PdfReader(path).get_fields() or {}
+    except Exception:  # noqa: BLE001 — pypdf levanta de tudo em PDF malformado
+        return None
+
+    selos = []
+    for campo in campos.values():
+        if not hasattr(campo, "get") or campo.get("/FT") != "/Sig":
+            continue
+        assinatura = campo.get("/V")
+        if not hasattr(assinatura, "get") or not assinatura.get("/M"):
+            continue
+        quando = _parse_selo(assinatura["/M"])
+        if quando:
+            selos.append(quando)
+
+    return max(selos).strftime("%d/%m/%Y") if selos else None
 
 
 def extract_contrato_numero(text: str) -> str | None:
@@ -431,9 +491,12 @@ def process_contrato(path: Path) -> dict:
 
     result["documento"] = extract_contrato_documento(text)
 
-    # Data de assinatura: fecho "Itajaí (SC), 2 de junho de 2026." É opcional —
-    # quem consome (src/session.py::get_assinatura) aceita a data digitada no lugar.
-    result["assinatura"] = extract_data_extenso(text)
+    # Data de assinatura: o selo gov.br MAIS RECENTE (o contrato costuma ter dois — o do
+    # fornecedor e a contra-assinatura da FCI, dias depois; só a segunda fecha o
+    # contrato). Sem selo, cai no fecho "Itajaí (SC), 2 de junho de 2026." — que é a data
+    # de REDAÇÃO e pode ser anterior à assinatura de fato. É opcional: quem consome
+    # (src/session.py::get_data_contrato) aceita a data digitada no lugar.
+    result["assinatura"] = extract_data_selo(path) or extract_data_extenso(text)
     if result["documento"] is None:
         errors.append("documento: no CNPJ/CPF (contratado) found")
 

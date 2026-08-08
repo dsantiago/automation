@@ -19,8 +19,9 @@ Por isso `--workers N` distribui os INEX entre N threads — inclusive no Passo 
 cada worker leva um INEX inteiro.
 """
 import argparse
+import re
 from collections import namedtuple
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
 from rich import box
 from rich.console import Console
@@ -30,7 +31,7 @@ from rich.table import Table
 
 from src.extract_inex import find_inex_pdfs, process_pdf
 from src.config import load_cfg
-from src.session import run_step
+from src.session import DATAS_CONTRATO, DATAS_INEX, DATAS_VIGENCIA, FUTURO_OK, run_step
 from src.steps import contratacao, homologacao, inexigibilidade, liberar, solicitacao, tudo
 
 console = Console()
@@ -43,18 +44,17 @@ console = Console()
 Step = namedtuple("Step", "label module dates batch desc")
 
 STEPS = {
-    "1": Step("Solicitação", solicitacao, ["emissao"], True, "cria e libera a solicitação"),
-    "2": Step("Inexigibilidade", inexigibilidade, ["emissao"], True, "cria o processo (sem liberar)"),
+    "1": Step("Solicitação", solicitacao, ["emissao_inex"], True, "cria e libera a solicitação"),
+    "2": Step("Inexigibilidade", inexigibilidade, ["emissao_inex"], True, "cria o processo (sem liberar)"),
     "3": Step("Liberar Inex", liberar, [], True, "libera o processo (lento)"),
-    "4": Step("Homologação", homologacao, ["data_publicacao", "data"], True, "publica + envelope + julgar + adjudicar"),
-    "5": Step("Contratação", contratacao, ["emissao", "assinatura", "inicio_vigencia", "fim_vigencia"], True, "contratar (wizard 5 etapas)"),
+    "4": Step("Homologação", homologacao, ["assinatura_inex", "publicacao_inex"], True, "publica + envelope + julgar + adjudicar"),
+    "5": Step("Contratação", contratacao, [*DATAS_CONTRATO, *DATAS_VIGENCIA], True, "contratar (wizard 5 etapas)"),
 }
 
-# Passo 6 — Tudo: pergunta a emissão (vale p/ os passos 1–4 e a emissão do
-# contrato; o venc. da 1ª parcela deriva dela) + as datas do contrato (assinatura,
-# início e fim de vigência); o tudo.py expande p/ os campos de cada passo.
+# Passo 6 — Tudo: pergunta as 8 datas do modelo; cada passo pega as suas.
 # batch=True: com tudo em HTTP, cada worker leva um INEX inteiro (1→5).
-STEPS["6"] = Step("Tudo (1→5)", tudo, ["emissao", "assinatura", "inicio_vigencia", "fim_vigencia"], True, "roda todos os passos por INEX")
+STEPS["6"] = Step("Tudo (1→5)", tudo, [*DATAS_INEX, *DATAS_CONTRATO, *DATAS_VIGENCIA],
+                  True, "roda todos os passos por INEX")
 
 
 def banner():
@@ -83,119 +83,129 @@ def render_menu():
     console.print(t)
 
 
-def _mais_um_ano(d: date) -> date:
-    try:
-        return d.replace(year=d.year + 1)
-    except ValueError:  # 29/02
-        return d.replace(year=d.year + 1, day=28)
+# Uma data por ATO. Cada uma pode ser obtida do selo gov.br do PDF do próprio ato ou
+# digitada. Ver get_data_inex/get_data_contrato/get_vigencia (src/session.py).
+_FONTES_AUTO = {
+    "emissao_inex": "selo do PDF do INEX",
+    "assinatura_inex": "selo do PDF do INEX",
+    "publicacao_inex": "selo do PDF do INEX",
+    "emissao_contrato": "selo mais recente do PDF do contrato",
+    "assinatura_contrato": "selo mais recente do PDF do contrato",
+    "publicacao_contrato": "selo mais recente do PDF do contrato",
+    "inicio_vigencia": "= assinatura do contrato",
+    "fim_vigencia": "= início da vigência + 1 ano",
+}
+
+# As que dependem do PDF do INEX — as únicas cujo valor já é conhecido antes de rodar
+# (o PDF do contrato só é lido dentro do Passo 5).
+_DO_PDF_INEX = ("emissao_inex", "assinatura_inex", "publicacao_inex")
 
 
-def _date_default(campo: str) -> str:
-    """Padrão por campo: 'fim_vigencia' (do contrato) = hoje + 1 ano; demais = hoje − 1
-    (data RETROATIVA — é o que faz aparecer as caixas de validação do e-Publica; data
-    de hoje não traz a soft-validation)."""
+def _ask_date(campo: str) -> str | None:
+    """Pergunta uma data. Enter = automático (devolve None); dd/mm/aaaa = manual.
+
+    Uma pergunta só por campo: digitar a data JÁ é dizer que o modo é manual. Antes
+    eram duas rodadas — escolher 1/2 para os oito campos e depois digitar as datas dos
+    que ficaram em 2 — o que fazia 16 perguntas para informar 8 datas.
+
+    Valida o formato e normaliza o zero à esquerda (1/6/2026 → 01/06/2026). Para os
+    campos que não podem ser futuros (FUTURO_OK, em src/session.py), rejeita > hoje.
+    """
     hoje = date.today()
-    base = _mais_um_ano(hoje) if campo == "fim_vigencia" else hoje - timedelta(days=1)
-    return base.strftime("%d/%m/%Y")
-
-
-# Campos de data que PODEM ser futuros: só o fim da vigência (default +1 ano; o
-# vencimento da parcela = fim da vigência). Todos os demais (emissao, assinatura,
-# inicio_vigencia, data, data_publicacao) precisam ser ≤ hoje — senão a publicação
-# falha com [RW-0004] "data não pode ser superior a data atual".
-_FUTURO_OK = {"fim_vigencia"}
-
-
-def _ask_date(campo: str, default: str) -> str:
-    """Pergunta uma data e VALIDA o formato dd/mm/aaaa (re-pergunta se inválida);
-    normaliza zero à esquerda (ex.: 1/6/2026 → 01/06/2026). Para os campos que não
-    podem ser futuros (ver _FUTURO_OK), rejeita data > hoje e re-pergunta."""
-    hoje = date.today()
+    rotulo = f"  [cyan]{campo:21}[/cyan][dim]({_FONTES_AUTO[campo]})[/dim]"
     while True:
-        raw = Prompt.ask(f"  [cyan]{campo}[/cyan]", default=default).strip()
+        # Tira TODO espaço, não só das pontas: colar de uma tela ou de um PDF costuma
+        # trazer "03 / 07 / 2026" e espaço inquebrável (\xa0), que o \s já cobre.
+        raw = re.sub(r"\s+", "", Prompt.ask(rotulo, default="", show_default=False))
+        if not raw:
+            return None
         try:
             d = datetime.strptime(raw, "%d/%m/%Y").date()
         except ValueError:
-            console.print("  [red]Data inválida — use dd/mm/aaaa.[/red]")
+            console.print("  [red]  Data inválida — use dd/mm/aaaa (ou Enter p/ automático).[/red]")
             continue
-        if campo not in _FUTURO_OK and d > hoje:
+        if campo not in FUTURO_OK and d > hoje:
             console.print(
-                f"  [red]'{campo}' não pode ser futura (≤ hoje, {hoje:%d/%m/%Y}) — "
+                f"  [red]  '{campo}' não pode ser futura (≤ hoje, {hoje:%d/%m/%Y}) — "
                 f"a publicação não aceita data futura ([RW-0004]).[/red]"
             )
             continue
         return d.strftime("%d/%m/%Y")
 
 
-def prompt_dates(campos, do_pdf):
-    """Pergunta cada data do passo (Enter = padrão; ver _date_default), validando
-    o formato dd/mm/aaaa. As datas marcadas como 'do PDF' não são perguntadas —
-    saem do PDF de cada INEX/contrato (ver get_emissao/get_assinatura)."""
-    campos = [c for c in campos if not do_pdf.get(c)]
-    return {c: _ask_date(c, _date_default(c)) for c in campos}
-
-
-# Datas que o sistema sabe obter sozinho — do PDF ou derivadas da assinatura.
-# Ver get_emissao/get_assinatura/get_vigencia (src/session.py).
-_FONTES_AUTO = {
-    "emissao": "do PDF do INEX — “Itajaí SC, 13 de julho de 2026”",
-    "assinatura": "do PDF do contrato — “Itajaí (SC), 2 de junho de 2026”",
-    "inicio_vigencia": "= data de assinatura",
-    "fim_vigencia": "= data de assinatura + 1 ano",
-}
-
-
-def prompt_fontes() -> dict:
-    """Uma vez por sessão: para cada data, deixar o sistema obter ou digitar.
-    Devolve {campo: True se o sistema obtém sozinho}."""
+def prompt_dates(campos) -> dict:
+    """Pergunta as datas do passo. Só as DIGITADAS entram no dict — as demais ficam de
+    fora e cada passo as resolve pelo selo do PDF do seu ato."""
+    if not campos:
+        return {}
     console.print()
-    console.print("  [bold]Origem das datas[/bold]")
-    for campo, origem in _FONTES_AUTO.items():
-        console.print(f"    [cyan]{campo:16}[/cyan][dim]{origem}[/dim]")
-    console.print("  [dim]1 = obter automaticamente · 2 = informar manualmente[/dim]")
-    return {
-        campo: Prompt.ask(f"  [cyan]{campo}[/cyan]", choices=["1", "2"], default="1") == "1"
-        for campo in _FONTES_AUTO
-    }
+    console.print("  [bold]Datas[/bold] [dim]— Enter usa o valor automático (à direita); "
+                  "digite dd/mm/aaaa para informar[/dim]")
+    informadas = {c: _ask_date(c) for c in campos}
+    return {c: v for c, v in informadas.items() if v}
+
+
+def prompt_parcelas() -> int:
+    """Nº de parcelas da programação financeira do contrato (Passo 5).
+
+    Bloco à parte: não é data e não segue a regra do Enter=automático, então vinha
+    colado no fim das datas e parecia mais uma delas.
+    """
+    console.print()
+    console.print("  [bold]Parcelas[/bold] [dim]— vencimento da última = fim da vigência[/dim]")
+    return IntPrompt.ask(f"  [cyan]{'num_parcelas':20}[/cyan]", default=1)
 
 
 def resolve_workers(args, st, n_items):
     """Workers = INEX processados em paralelo (threads sobre o mesmo cliente HTTP)."""
     workers = max(1, args.workers)
     if st.batch and workers == 1 and n_items > 1:
-        workers = IntPrompt.ask("  [cyan]workers[/cyan]", default=1)
+        console.print()
+        console.print(
+            f"  [bold]Paralelismo[/bold] [dim]— {n_items} INEX; cada worker é uma "
+            f"thread com um INEX próprio[/dim]"
+        )
+        workers = IntPrompt.ask(f"  [cyan]{'workers':20}[/cyan]", default=1)
     return max(1, workers)
 
 
-def show_summary(st, items, dates, cfg, workers, show, fontes=None):
-    fontes = fontes or {}
+def _origem_data(campo, items, dates) -> str:
+    """Como esta data será resolvida, para o painel de confirmação.
+
+    Três casos: digitada (mostra o valor), lida do PDF do INEX (o valor JÁ foi extraído,
+    então mostra), ou dependente do PDF do contrato / derivada — essas só são resolvidas
+    dentro do Passo 5, por INEX, então mostra a regra.
+    """
+    if campo in dates:
+        return str(dates[campo])
+    if campo in _DO_PDF_INEX:
+        valores = {d["emissao"] for d in items}
+        valor = valores.pop() if len(valores) == 1 else "varia por INEX"
+        return f"{valor}  [dim](selo do PDF do INEX)[/dim]"
+    return f"[dim]{_FONTES_AUTO[campo]}[/dim]"
+
+
+def show_summary(st, items, dates, cfg, workers):
     nums = ", ".join(d["numero_inex"] for d in items[:8])
     if len(items) > 8:
         nums += f" … (+{len(items) - 8})"
-    campos = [f"{c}={v}" for c, v in dates.items()]
-    # Datas obtidas pelo sistema não estão no `dates` (variam por INEX): a emissão
-    # já foi extraída e pode ser mostrada com o valor; assinatura e vigência só são
-    # resolvidas dentro do Passo 5 (dependem do PDF do contrato) — vai a regra.
-    if fontes.get("emissao") and "emissao" in st.dates:
-        emissoes = ", ".join(f"{d['numero_inex']}={d['emissao']}" for d in items[:4])
-        if len(items) > 4:
-            emissoes += " …"
-        campos.insert(0, f"emissao (do PDF) {emissoes}")
-    for campo in ("assinatura", "inicio_vigencia", "fim_vigencia"):
-        if fontes.get(campo) and campo in st.dates:
-            campos.append(f"{campo} ({_FONTES_AUTO[campo].lstrip('= ')})")
-    campos_txt = ", ".join(campos) or "—"
+    linhas = [f"[bold]Passo[/bold]    {st.label} — [dim]{st.desc}[/dim]",
+              f"[bold]INEX[/bold]     {len(items)}  [dim]({nums})[/dim]"]
+
+    # Uma linha por data — são até 8, e enfileiradas numa linha só nada se lê.
+    rotulo = "[bold]Datas[/bold]   "
+    for campo in st.dates:
+        linhas.append(f"{rotulo} [cyan]{campo:21}[/cyan]{_origem_data(campo, items, dates)}")
+        rotulo = "        "  # só a 1ª linha do bloco leva o rótulo
+    if "num_parcelas" in dates:
+        linhas.append(f"[bold]Parcelas[/bold] {dates['num_parcelas']}")
+
     prefixo = (
         f"[green]{cfg.test_prefix}[/green]" if cfg.test_prefix else "[bold red]PRODUÇÃO[/bold red]"
     )
-    modo = "[yellow]visível (--show)[/yellow]" if show else "headless"
-    body = (
-        f"[bold]Passo[/bold]    {st.label} — [dim]{st.desc}[/dim]\n"
-        f"[bold]INEX[/bold]     {len(items)}  [dim]({nums})[/dim]\n"
-        f"[bold]Campos[/bold]   {campos_txt}\n"
-        f"[bold]Prefixo[/bold]  {prefixo}\n"
-        f"[bold]Workers[/bold]  {workers}    [bold]Modo[/bold]  {modo}"
-    )
+    linhas.append(f"[bold]Prefixo[/bold]  {prefixo}")
+    linhas.append(f"[bold]Workers[/bold]  {workers}")
+    body = "\n".join(linhas)
     border = "red" if not cfg.test_prefix else "cyan"
     console.print(Panel(body, title="Confirme", border_style=border, box=box.ROUNDED, padding=(0, 2)))
 
@@ -216,12 +226,12 @@ def load_items(filtro=None, emissao_do_pdf=False):
 
 
 def _emissao_valida(pdf, data) -> bool:
-    """No modo 'emissão do PDF', o INEX só roda se o PDF trouxer a data no fecho
-    ('Itajaí SC, 13 de julho de 2026') e ela não for futura ([RW-0004])."""
+    """No modo 'emissão do PDF', o INEX só roda se o PDF trouxer a data — no selo gov.br
+    ou no fecho ('Itajaí SC, 13 de julho de 2026') — e ela não for futura ([RW-0004])."""
     if not data["emissao"]:
         console.print(
-            f"[yellow]Pulando {pdf.name}: sem data de emissão no PDF "
-            f"(esperado 'Itajaí SC, <dia> de <mês> de <ano>' no fecho).[/yellow]"
+            f"[yellow]Pulando {pdf.name}: sem data de emissão no PDF (nem selo gov.br, "
+            f"nem fecho 'Itajaí SC, <dia> de <mês> de <ano>').[/yellow]"
         )
         return False
     hoje = date.today()
@@ -240,7 +250,8 @@ def main(argv=None):
     parser.add_argument(
         "--workers", type=int, default=1, help="INEX processados em paralelo (threads)"
     )
-    # O navegador só faz o login (headless): não há mais nada para "assistir".
+    # O navegador só faz o login e fecha — não há passo para "assistir". A flag fica
+    # (oculta) só para depurar o próprio login, que é a única parte ainda em Playwright.
     parser.add_argument("--show", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "filtro", nargs="?", help="Processa só os INEX cujo número contém este texto (ex.: 012)"
@@ -251,7 +262,6 @@ def main(argv=None):
 
     console.print()
     banner()
-    fontes = prompt_fontes()
 
     while True:
         console.print()
@@ -268,13 +278,14 @@ def main(argv=None):
             console.print(f"[yellow]⚠ {st.label}: ainda não implementado.[/yellow]")
             continue
 
-        dates = prompt_dates(st.dates, fontes)
+        dates = prompt_dates(st.dates)
         if getattr(st.module, "ASK_PARCELAS", False):
-            dates["num_parcelas"] = IntPrompt.ask("  [cyan]num_parcelas[/cyan]", default=1)
-        # O filtro "emissão precisa estar no PDF e não ser futura" só faz sentido nos passos
-        # que LEEM a emissão. Aplicá-lo aos Passos 3 e 4 descartava INEX prontos para
-        # liberar/homologar por causa de um campo que eles nem usam.
-        exige_emissao = fontes["emissao"] and "emissao" in st.dates
+            dates["num_parcelas"] = prompt_parcelas()
+        # O filtro "o selo precisa estar no PDF do INEX e não ser futuro" só se aplica
+        # quando alguma data do INEX vai SAIR do PDF: se o passo não usa nenhuma (Passo 3)
+        # ou se todas foram digitadas, o selo é irrelevante e filtrar descartaria INEX
+        # prontos por causa de um campo que ninguém vai ler.
+        exige_emissao = any(c in st.dates and c not in dates for c in _DO_PDF_INEX)
         items = load_items(args.filtro, exige_emissao)
         if not items:
             console.print("[red]Nenhum INEX encontrado em INEX/solicitacoes/[/red]")
@@ -282,7 +293,7 @@ def main(argv=None):
 
         workers = resolve_workers(args, st, len(items))
         console.print()
-        show_summary(st, items, dates, cfg, workers, args.show, fontes)
+        show_summary(st, items, dates, cfg, workers)
         if not Confirm.ask("Prosseguir?", default=True):
             console.print("[dim]Cancelado.[/dim]")
             continue

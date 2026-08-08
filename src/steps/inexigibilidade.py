@@ -13,11 +13,11 @@ from src.create_processo import (
 )
 from src.inex_api import buscar_solicitacao_liberada, criar_inexigibilidade
 from src.epublica_rest import Rest
-from src.session import console, get_emissao
+from src.session import console, get_data_inex
 
 
 def process_one(page, data, cfg, dates, *, client) -> str:  # noqa: ARG001 — page: assinatura comum do runner
-    emissao = get_emissao(data, cfg, dates)
+    emissao = get_data_inex("emissao_inex", data, cfg, dates)
     rest = Rest(client, alias=client.alias, exercicio=client.exercicio)
 
     console.print("  [dim]→ Localizando solicitação liberada…[/dim]")
@@ -43,8 +43,8 @@ def process_one(page, data, cfg, dates, *, client) -> str:  # noqa: ARG001 — p
     ]
 
     console.print(
-        f"  [dim]→ Inexigibilidade INEX-{data['numero_inex']} · {len(DOCUMENTOS_EXIGIDOS)} "
-        f"documentos · {len(textos)} textos…[/dim]"
+        f"  [dim]→ Inexigibilidade INEX-{data['numero_inex']} · emissão {emissao} · "
+        f"{len(DOCUMENTOS_EXIGIDOS)} documentos · {len(textos)} textos…[/dim]"
     )
     out = criar_inexigibilidade(
         client,
@@ -65,4 +65,16 @@ def process_one(page, data, cfg, dates, *, client) -> str:  # noqa: ARG001 — p
         f"  [green]✓ Inexigibilidade criada (não liberada)[/green] "
         f"[dim](id {out['licitacao_id']}, {out['documentos']} docs, {out['textos']} textos)[/dim]"
     )
+    # Os anexos são a parte que já falhou calada (upload sem `file_part` criava o texto
+    # sem arquivo): listar de-para por de-para é o que torna isso visível na hora. O
+    # caminho vai inteiro — é ele que denuncia arquivo com código trocado ou vindo de
+    # `globais` quando deveria vir da pasta do INEX.
+    largura = max((len(a["nome"]) for a in out["anexos"]), default=0)
+    for a in out["anexos"]:
+        console.print(f"      [dim]{a['code']:9} {a['nome']:{largura}} ← {a['arquivo']}[/dim]")
+    if len(out["anexos"]) != len(textos):
+        console.print(
+            f"  [yellow]  ⚠ {len(out['anexos'])} de {len(textos)} textos com arquivo "
+            f"anexado[/yellow]"
+        )
     return str(out["licitacao_id"])

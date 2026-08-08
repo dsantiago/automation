@@ -10,11 +10,11 @@ despesas) viraram rascunhos server-side (`draft` → `draft-update`), e as duas 
 """
 from src.create_inex import brl_input, build_descricao, complemento
 from src.inex_api import criar_solicitacao
-from src.session import console, get_emissao
+from src.session import console, get_data_inex
 
 
 def process_one(page, data, cfg, dates, *, client) -> str:  # noqa: ARG001 — page: assinatura comum do runner
-    emissao = get_emissao(data, cfg, dates)
+    emissao = get_data_inex("emissao_inex", data, cfg, dates)
     itens = [
         {
             "complemento": complemento(item),
@@ -25,8 +25,8 @@ def process_one(page, data, cfg, dates, *, client) -> str:  # noqa: ARG001 — p
     ]
 
     console.print(
-        f"  [dim]→ Solicitação · centro {cfg.centro_custo} · {len(itens)} itens · "
-        f"despesa {cfg.despesa}…[/dim]"
+        f"  [dim]→ Solicitação · emissão {emissao} · centro {cfg.centro_custo} · "
+        f"{len(itens)} itens · despesa {cfg.despesa}…[/dim]"
     )
     res = criar_solicitacao(
         client,

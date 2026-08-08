@@ -35,38 +35,68 @@ console = Console()
 _CLIENT: contextvars.ContextVar = contextvars.ContextVar("epublica_client", default=None)
 
 
-def get_emissao(data, cfg, dates) -> str:
-    """Data de emissão do INEX, em ordem de precedência:
+# ---------------------------------------------------------------------------
+# Datas — modelo de 8 campos
+# ---------------------------------------------------------------------------
+#
+# Cada ATO tem sua própria data, em vez de uma emissão servindo a tudo. Todas podem
+# ser digitadas (o digitado sempre vence) ou obtidas do selo gov.br do PDF do ato:
+#
+#   emissao_inex        \
+#   assinatura_inex      >  selo do PDF do INEX
+#   publicacao_inex     /
+#   emissao_contrato    \
+#   assinatura_contrato  >  selo MAIS RECENTE do PDF do contrato (são 2: fornecedor
+#   publicacao_contrato /   e a contra-assinatura da FCI — só a 2ª fecha o contrato)
+#   inicio_vigencia     =  assinatura_contrato
+#   fim_vigencia        =  assinatura_contrato + 1 ano
+#
+# Antes existiam só `emissao` (usada nos Passos 1–4 E como emissão do contrato) e
+# `assinatura`. Era isso que fazia a emissão do contrato sair com a data do INEX.
+DATAS_INEX = ("emissao_inex", "assinatura_inex", "publicacao_inex")
+DATAS_CONTRATO = ("emissao_contrato", "assinatura_contrato", "publicacao_contrato")
+DATAS_VIGENCIA = ("inicio_vigencia", "fim_vigencia")
 
-      dates['emissao'] — o usuário optou por digitar (vale para o run todo)
-      data['emissao']  — lida do PDF do próprio INEX (varia por item)
-      cfg.emissao      — fallback do info.toml
+# Só o fim da vigência pode ser futuro; os demais atos já aconteceram, e data futura
+# faz a publicação falhar com [RW-0004].
+FUTURO_OK = frozenset({"fim_vigencia"})
 
-    O `dates` é um dict só para o run inteiro (e vai serializado para os workers),
-    por isso a data do PDF chega pelo `data`, que é por INEX.
+
+def _validar(campo: str, valor: str, origem: str) -> str:
+    if campo in FUTURO_OK:
+        return valor
+    if datetime.strptime(valor, "%d/%m/%Y").date() > date.today():
+        raise RuntimeError(
+            f"{origem}: {campo} {valor} é futura — o e-Publica não aceita ([RW-0004])."
+        )
+    return valor
+
+
+def get_data_inex(campo: str, data, cfg, dates) -> str:
+    """Uma das datas do INEX, em ordem de precedência:
+
+      dates[campo]    — o usuário optou por digitar (vale para o run todo)
+      data['emissao'] — selo gov.br do PDF do INEX (varia por item)
+      cfg.emissao     — fallback do info.toml
+
+    O `dates` vale para o run inteiro; a data do PDF chega pelo `data`, que é por INEX.
     """
-    emissao = dates.get("emissao") or data.get("emissao") or cfg.emissao
-    if not emissao:
-        raise RuntimeError(f"INEX {data['numero_inex']}: sem data de emissão")
-    return emissao
+    valor = dates.get(campo) or data.get("emissao") or cfg.emissao
+    if not valor:
+        raise RuntimeError(f"INEX {data['numero_inex']}: sem data para {campo}")
+    return _validar(campo, valor, f"INEX {data['numero_inex']}")
 
 
-def get_assinatura(contrato, dates) -> str:
-    """Data de assinatura do contrato: a digitada vence; senão a lida do PDF do
-    contrato ('Itajaí (SC), 2 de junho de 2026' no fecho)."""
-    assinatura = dates.get("assinatura") or contrato.get("assinatura")
-    if not assinatura:
+def get_data_contrato(campo: str, contrato, dates) -> str:
+    """Uma das datas do contrato: a digitada vence; senão o selo gov.br mais recente do
+    PDF do contrato (sem selo, o fecho 'Itajaí (SC), 2 de junho de 2026')."""
+    valor = dates.get(campo) or contrato.get("assinatura")
+    if not valor:
         raise RuntimeError(
-            f"{contrato['filename']}: sem data de assinatura no PDF (esperado "
-            f"'Itajaí (SC), <dia> de <mês> de <ano>' no fecho) — rode informando a data."
+            f"{contrato['filename']}: sem data para {campo} (nem selo gov.br, nem fecho "
+            f"'Itajaí (SC), <dia> de <mês> de <ano>') — rode informando a data."
         )
-    d = datetime.strptime(assinatura, "%d/%m/%Y").date()
-    if d > date.today():
-        raise RuntimeError(
-            f"{contrato['filename']}: assinatura {assinatura} é futura — a publicação "
-            f"do contrato não aceita ([RW-0004])."
-        )
-    return assinatura
+    return _validar(campo, valor, contrato["filename"])
 
 
 def mais_um_ano(valor: str) -> str:
@@ -78,11 +108,18 @@ def mais_um_ano(valor: str) -> str:
         return d.replace(year=d.year + 1, day=28).strftime("%d/%m/%Y")
 
 
-def get_vigencia(assinatura: str, dates) -> tuple[str, str]:
-    """(início, fim) da vigência: as digitadas vencem; senão derivam da assinatura
-    — início = assinatura, fim = assinatura + 1 ano."""
-    inicio = dates.get("inicio_vigencia") or assinatura
-    fim = dates.get("fim_vigencia") or mais_um_ano(assinatura)
+def get_vigencia(assinatura_contrato: str, dates) -> tuple[str, str]:
+    """(início, fim) da vigência: as digitadas vencem; senão o início = assinatura do
+    CONTRATO e o fim = **início + 1 ano**.
+
+    O fim deriva do INÍCIO, não da assinatura: a vigência é um período de um ano contado
+    de quando ela começa. Enquanto o início era sempre a assinatura os dois davam no
+    mesmo; com o início informável à parte, derivar da assinatura encurtava a vigência
+    pela diferença entre as duas datas (início 14/07 e fim 13/07 do ano seguinte).
+    """
+    inicio = _validar("inicio_vigencia", dates.get("inicio_vigencia") or assinatura_contrato,
+                      "contrato")
+    fim = dates.get("fim_vigencia") or mais_um_ano(inicio)
     return inicio, fim
 
 

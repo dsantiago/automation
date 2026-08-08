@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import unicodedata
 import uuid
 from decimal import Decimal
@@ -127,6 +128,51 @@ def _buscar(rest: Rest, nome: str, resource: str, termo: str, *, campo="codigo",
         raise RuntimeError(f"{nome}: nada encontrado para {termo!r}")
     exato = [r for r in rows if str(r.get(campo)) == str(termo)]
     return exato[0] if exato else rows[0]
+
+
+def _buscar_solicitacao(rest: Rest, pojo: dict, numero: str) -> dict:
+    """A solicitação a vincular ao processo, pela lupa ESCOPADA pelo formulário.
+
+    ⚠️ Esta lupa filtra pela DATA: só oferece solicitações com `data <= formPojo.
+    licitacao.emissao`. Usar o template do trace sem reescrever o `formPojo` mandava a
+    emissão do processo CAPTURADO (2026-08-07), então qualquer solicitação posterior a
+    essa data ficava invisível — e o erro saía como "nada encontrado", parecendo
+    problema da solicitação. Verificado trocando só essa data no corpo: com 2026-08-07 a
+    solicitação 436 (de 2026-08-08) não aparece; com 2026-08-08 aparece.
+
+    Como o `pojo` desta execução já traz `licitacao.emissao` correta, o escopo passa a
+    acompanhar a emissão informada — e não a data em que o trace foi capturado.
+    """
+    body, tem_busca = _search_template("select/solicitacao")
+    sb = body.setdefault("selectBean", {})
+    # beanText é o configItem (é nele que a lupa devolve a seleção); formPojo é o
+    # formulário inteiro, de onde sai o filtro por data.
+    sb["beanText"] = json.dumps(pojo["configItem"])
+    try:
+        params = json.loads(sb.get("searchParams") or "{}")
+    except json.JSONDecodeError:
+        params = {}
+    params["formPojo"] = json.dumps(pojo)
+    sb["searchParams"] = json.dumps(params)
+
+    if tem_busca:
+        body["searchBean"]["searchProperties"]["simple"]["value"] = str(numero)
+    elif body.get("pagination"):
+        body["pagination"]["count"] = 300
+    rows = [r for r in ((rest.post("solicitacao", "select/solicitacao/listAll", body) or {})
+                        .get("rows") or []) if r.get("id") is not None]
+    codigo = str(numero).split("/")[0]
+    exato = [r for r in rows if str(r.get("codigo")) == codigo]
+    if exato:
+        return exato[0]
+    if rows:
+        return rows[0]
+    raise RuntimeError(
+        f"Solicitação {numero} não aparece na lupa do processo. A lupa só lista "
+        f"solicitações com data até a emissão do processo "
+        f"({to_br(pojo['licitacao']['emissao'])}) — confira se a solicitação não é "
+        f"posterior a essa data."
+    )
 
 
 def buscar_solicitacao_liberada(rest: Rest, termo: str, documento: str,
@@ -337,24 +383,59 @@ def criar_solicitacao(
 # Passo 2 — Processo de Inexigibilidade
 # ---------------------------------------------------------------------------
 
+# Caracteres que o SPA troca por "_" no nome antes de subir (mesma regex do
+# pFileServerService.uploadToFileServer).
+_NOME_INVALIDO_RE = re.compile(r"""[/\\?%*:|"<>$&#@']+""")
+
+
 def upload_arquivo(client: EpublicaClient, path) -> str:
     """Sobe um arquivo e devolve o `codeSessionFile` (id temporário do file-server).
 
     O upload NÃO é `/rest/.../secure/`: é `POST /epublica/app/file-server/upload?alias=…`
-    com `multipart/form-data`, e a resposta é só o id em texto puro. Esse id entra depois
-    no `anexoPublicacao.codeSessionFile` do save do texto. (Era o único trecho do INEX
-    sem precedente em HTTP — e acabou sendo o mais simples.)
+    com `multipart/form-data`. E são **DUAS partes**, não uma:
+
+      file_part  XML de metadados (nome, extensão COM ponto, tamanho, anexo=false)
+      file       os bytes, como application/octet-stream
+
+    Mandar só o `file` devolve **204 sem corpo** — e o servidor não guarda nada. Não é
+    erro HTTP: `204` passa por `is_success`, e o id sai vazio, então o texto era gravado
+    sem anexo e ninguém percebia até abrir a tela ("Arquivo para Publicação" em branco).
+    Com o `file_part` a resposta é 200 e o corpo é o id puro (ex.: "6586405").
+
+    O contrato veio do bundle do próprio SPA (`main.js`, `pFileServerService`): o upload é
+    multipart e o `attach_capture` só grava as chamadas JSON de `/rest/`, então ele nunca
+    apareceu no trace.
     """
     path = Path(path)
-    with path.open("rb") as fh:
-        r = client.post(
-            "/app/file-server/upload",
-            params={"alias": client.alias},
-            files={"file": (path.name, fh, "application/pdf")},
-        )
+    raw = path.read_bytes()
+    nome = _NOME_INVALIDO_RE.sub("_", path.name)
+    ponto = nome.rfind(".")
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f"<FileUploadXml><name>{nome[:ponto]}</name>"
+        f"<extensao>{nome[ponto:]}</extensao>"
+        f"<tamanho>{len(raw)}</tamanho><anexo>false</anexo></FileUploadXml>"
+    )
+    r = client.post(
+        "/app/file-server/upload",
+        params={"alias": client.alias},
+        files={
+            "file_part": ("file_part", xml.encode("utf-8"),
+                          "application/xml; charset: ISO-8859-1"),
+            "file": ("file", raw, "application/octet-stream"),
+        },
+    )
     if not r.is_success:
         raise RuntimeError(f"upload {path.name}: HTTP {r.status_code} {r.text[:200]}")
-    return r.text.strip().strip('"')
+    file_id = r.text.strip().strip('"')
+    if not file_id:
+        # 204 (ou 200 vazio): o file-server aceitou e descartou. Falhar aqui, e não
+        # gravar um texto sem anexo.
+        raise RuntimeError(
+            f"upload {path.name}: HTTP {r.status_code} sem id — o file-server não "
+            f"guardou o arquivo (falta o file_part?)"
+        )
+    return file_id
 
 
 def _do_select(rest: Rest, nome: str, resource: str, valor: str, *, campo="codigoTotal") -> dict:
@@ -415,7 +496,7 @@ def criar_inexigibilidade(
     recs = _trace()
     out: dict = {
         "licitacao_id": None, "movimento_id": None, "numero": numero,
-        "documentos": 0, "textos": 0, "committed": False, "steps": rest.log,
+        "documentos": 0, "textos": 0, "anexos": [], "committed": False, "steps": rest.log,
     }
 
     # 1-2. pojo base (só para validar a rota) e os dois rascunhos de grid
@@ -440,8 +521,7 @@ def criar_inexigibilidade(
     pojo["despesaDraftTaskId"] = despesa_task
     pojo["title"] = "Adicionar inexigibilidade"
 
-    sol = _buscar(rest, "solicitacao", "select/solicitacao",
-                  solicitacao_numero, campo="codigo")
+    sol = _buscar_solicitacao(rest, pojo, solicitacao_numero)
     pojo["configItem"]["solicitacoes"] = [sol]
 
     # 4. gera os itens a partir da solicitação
@@ -520,6 +600,10 @@ def criar_inexigibilidade(
         body["anexoPublicacao"] = {"codeSessionFile": file_id}
         rest.post(f"texto[{code}]", "processo/licitatorio/inexigibilidade/textos/save", body)
         out["textos"] += 1
+        # Guarda o id do upload: é a prova de que o arquivo foi anexado. Enquanto o
+        # upload ia sem o `file_part`, o texto era criado e o arquivo sumia calado.
+        out["anexos"].append({"code": code, "nome": nome,
+                              "arquivo": str(path), "file_id": file_id})
 
     # 10. configuração 04.01 (categoria do processo)
     _set_configuracao(rest, licitacao_id, config_categoria)
@@ -738,6 +822,13 @@ def homologar(
         pub["url"] = url_publicacao
         rest.post("publicar", "publicacaoLicitacao/save", pub)
         out["feito"].append("publicar")
+        # `desc` é o rótulo pronto do e-Publica ("9 - Internet"): o código sozinho não
+        # diz nada a quem lê o log.
+        out["publicacao"] = {
+            "data": pub_br, "texto": texto_nome,
+            "tipo": pub["tipoVeiculoComunicacao"].get("desc", tipo_veiculo),
+            "veiculo": pub["veiculo"].get("desc", veiculo),
+        }
 
     # --- 2. Envelope: Documento -------------------------------------------
     doc_pojo = _form_pojo(rest, "doc_form", "abertura/envelope/documento",
@@ -863,6 +954,15 @@ def _linhas_de(rest: Rest, nome: str, resource: str, parent) -> list:
     """
     body = copy.deepcopy(template(_trace(), "POST", f"{resource}/listAll"))
     body["idHeadParentAsLong"] = parent
+    # ⚠️ O escopo REAL da consulta não é o `idHeadParentAsLong`: é o filtro
+    # `searchBean.searchProperties.parent.value`, que o template traz preso ao registro
+    # CAPTURADO. Trocar só o primeiro devolvia sempre os filhos do processo do trace —
+    # e como esta função é a base da idempotência, TODO processo parecia já ter contrato,
+    # texto e publicação. Resultado: o Passo 5 pulava a criação e "completava" o contrato
+    # do trace. Mesmo padrão das lupas: o escopo mora no corpo, não no id de topo.
+    prop = ((body.get("searchBean") or {}).get("searchProperties") or {}).get("parent")
+    if isinstance(prop, dict) and "value" in prop:
+        prop["value"] = parent
     resp = rest.post(nome, f"{resource}/listAll", body) or {}
     return [r for r in (resp.get("rows") or []) if r.get("id") is not None]
 
@@ -939,6 +1039,7 @@ def criar_contrato(
     documento_credor: str,
     emissao: str,
     assinatura: str,
+    publicacao: str,
     inicio_vigencia: str,
     fim_vigencia: str,
     despesa: str,
@@ -990,8 +1091,13 @@ def criar_contrato(
     if existentes:
         out["contrato_id"] = existentes[0].get("id")
         out["ja_existia"] = True
+        # O movimento é o parent do Texto e da Publicação. Sem buscá-lo aqui, este ramo
+        # entrava no `_completar_contrato` com `movimento_id=None` — antes isso passava
+        # despercebido porque a checagem de "já existe" respondia sempre "sim".
+        mov = rest.get("contrato", f"contrato/movimento/{out['contrato_id']}")
+        out["movimento_id"] = mov.get("id")
         return _completar_contrato(
-            rest, client, out, emissao=emissao, assinatura=assinatura,
+            rest, client, out, publicacao=publicacao,
             texto_nome=texto_nome, texto_pdf=texto_pdf, texto_pasta=texto_pasta,
             url_publicacao=url_publicacao, tipo_veiculo=tipo_veiculo, veiculo=veiculo,
         )
@@ -1016,7 +1122,11 @@ def criar_contrato(
                   "formaContratacao"):
         if gera_tpl.get(chave) is not None:
             pojo[chave] = gera_tpl[chave]
-    pojo["inicioExecucao"] = to_iso(assinatura)
+    # Período de execução = período de VIGÊNCIA (é o que a aba Execução/Entrega mostra
+    # como Início/Fim). O início vinha da assinatura: enquanto `inicio_vigencia` era
+    # derivado dela, os dois valores coincidiam e o erro não aparecia — só surgiu quando
+    # a vigência passou a poder ser informada à parte.
+    pojo["inicioExecucao"] = to_iso(inicio_vigencia)
     pojo["vencimentoExecucao"] = to_iso(fim_vigencia)
 
     # 2. os cinco rascunhos de grid
@@ -1110,14 +1220,14 @@ def criar_contrato(
     out["movimento_id"] = mov.get("id")
 
     return _completar_contrato(
-        rest, client, out, emissao=emissao, assinatura=assinatura, texto_nome=texto_nome,
+        rest, client, out, publicacao=publicacao, texto_nome=texto_nome,
         texto_pdf=texto_pdf, texto_pasta=texto_pasta, url_publicacao=url_publicacao,
         tipo_veiculo=tipo_veiculo, veiculo=veiculo,
     )
 
 
-def _completar_contrato(rest: Rest, client: EpublicaClient, out: dict, *, emissao,
-                        assinatura, texto_nome, texto_pdf, texto_pasta, url_publicacao,
+def _completar_contrato(rest: Rest, client: EpublicaClient, out: dict, *,
+                        publicacao, texto_nome, texto_pdf, texto_pasta, url_publicacao,
                         tipo_veiculo, veiculo) -> dict:
     """Anexa o Texto (03.01) e publica o contrato — cada etapa com guarda própria.
 
@@ -1143,16 +1253,20 @@ def _completar_contrato(rest: Rest, client: EpublicaClient, out: dict, *, emissa
             body["anexoPublicacao"] = {"codeSessionFile": file_id}
             rest.post("texto", "contrato/movimento/textos/save", body)
             out["texto"] = "criado"
+            out["anexos"] = [{"code": texto_pasta, "nome": texto_nome,
+                              "arquivo": str(texto_pdf), "file_id": file_id}]
 
-        # Publicação (data ≥ assinatura [CMP-0008] e ≤ hoje [RW-0004])
+        # `publicacao` = publicacao_contrato: por padrão o selo gov.br mais recente do PDF
+        # do contrato (quando ele passou a existir assinado por todas as partes), mas é
+        # campo próprio e pode ser digitado. Não pode ser anterior à assinatura
+        # ([CMP-0008]) nem futura ([RW-0004]).
         if _linhas_de(rest, "publicacoes", "publicacao-contrato", contrato_id):
             out["publicacao"] = "ja_existia"
             return out
         pub = rest.post("pub_form", "publicacao-contrato/form",
                         {"parent": contrato_id, "mode": "EDIT"})["pojo"]
-        pub_data = max(to_iso(emissao), to_iso(assinatura))
-        pub["data"] = pub_data
-        pub["data_fmt"] = to_br(pub_data)
+        pub["data"] = to_iso(publicacao)
+        pub["data_fmt"] = to_br(publicacao)
         textos_pub = _select_listAll(rest, "texto_pub", "select/texto", pub,
                                      "comprassecurepublicacao-contratoView")
         pub["texto"] = next((t for t in textos_pub if t.get("nome") == texto_nome),
@@ -1164,4 +1278,9 @@ def _completar_contrato(rest: Rest, client: EpublicaClient, out: dict, *, emissa
         pub["url"] = url_publicacao
         rest.post("publicar_contrato", "publicacao-contrato/save", pub)
         out["publicacao"] = "criada"
+        out["publicacao_detalhe"] = {
+            "data": to_br(publicacao), "texto": texto_nome,
+            "tipo": pub["tipo"].get("desc", tipo_veiculo),
+            "veiculo": pub["veiculo"].get("desc", veiculo),
+        }
     return out
