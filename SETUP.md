@@ -143,9 +143,6 @@ Peças de apoio:
   crua traz listas inteiras de fornecedores e pessoas do município nas respostas de
   `listAll`. O `.jsonl.orig` que ele deixa é o backup cru e está no `.gitignore`.
 
-      uv run python -m src.slim_trace INEX/inex_trace.jsonl --keep-response tiporegistro/listAll \
-        --keep-doc 02.362.976/0001-30 --mask-text "<nome do fornecedor>"
-      uv run python -m src.slim_trace EMPENHOS/create_trace.jsonl --keep-doc 02.362.976/0001-30
 
 **Receita para migrar um passo:** capturar o fluxo real com `uv run python -m src.capture_trace
 <destino>.jsonl` (abre o navegador logado com o gravador ligado — você executa o fluxo na
@@ -204,11 +201,7 @@ No platform-specific code is used. The only requirement is Python, uv, and the P
 
 Na raiz ficam só os dois pontos de entrada: `inex.py` e `automacao.py`. Todo o resto vive
 em `src/` — as automações do launcher (despachadas in-process pelo `automacao.py`), os
-helpers e as duas ferramentas de manutenção do trace. Essas duas são rodadas à mão, mas
-**como módulo**, para que o `import src.*` enxergue a raiz:
-
-    uv run python -m src.capture_trace <destino>.jsonl
-    uv run python -m src.slim_trace <trace>.jsonl --keep-response tiporegistro/listAll
+helpers e a manutenção do trace, que também é uma opção do menu (nº 6).
 
 ```
 Abilio/
@@ -235,8 +228,9 @@ Abilio/
 │   ├── extract_inex.py     # Extração de PDF — INEX e contrato
 │   ├── extract_pdf.py      # Extração de PDF — convênio
 │   ├── extract_empenho.py  # Extração de PDF — empenho
-│   ├── capture_trace.py    # Ferramenta: grava um trace dirigindo a UI no navegador
-│   ├── slim_trace.py       # Ferramenta: poda e anonimiza um trace para versionar
+│   ├── recapturar_trace.py # Opção 6 do launcher: captura + anonimiza num passo
+│   ├── capture_trace.py    # Grava um trace dirigindo a UI no navegador
+│   ├── slim_trace.py       # Poda e anonimiza um trace para versionar
 │   └── steps/              # Um módulo por passo do menu do inex.py
 │       ├── solicitacao.py · inexigibilidade.py · liberar.py
 │       └── homologacao.py · contratacao.py · tudo.py

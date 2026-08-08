@@ -12,6 +12,7 @@ de cada script. O INEX NÃO entra aqui — é fluxo guiado próprio (`uv run ine
   3 Anexos                  EMISSOES/ + PLANO-TRABALHO/  create_anexos.py
   4 Vincular Texto          EMISSOES/                    link_texto.py
   5 Publicar Texto          EMISSOES/                    publish_texto.py
+  6 Recapturar trace        INEX/ ou EMPENHOS/           captura + anonimiza num passo
 """
 import importlib
 import tomllib
@@ -65,6 +66,14 @@ AUTOMATIONS = {
         "Publicar Texto", "cria a Publicação do Texto", "EMISSOES", "EMISSOES/info.toml",
         "src.publish_texto", False, [SHOW],
     ),
+    "6": Automation(
+        # Manutenção: os fluxos HTTP montam os payloads a partir de TEMPLATES tirados de um
+        # trace. Quando o e-Publica muda o contrato de algum payload, o trace precisa ser
+        # regravado — e a anonimização vem junto, encadeada, para ninguém esquecer dela.
+        "Recapturar trace", "regrava o trace de um fluxo, já anonimizado", ".", "",
+        "src.recapturar_trace", False,
+        [Param("--fluxo", "str", "Qual fluxo (INEX ou EMPENHOS)", "INEX")],
+    ),
 }
 # INEX é isolado (fluxo guiado próprio com dependência entre passos) — roda por `uv run inex.py`,
 # fora deste launcher, a pedido do usuário.
@@ -96,6 +105,8 @@ def render_menu():
 
 def peek_mode(info_toml: str) -> str:
     """Lê `test` do info.toml só para rotular TEST/PRODUÇÃO no painel de confirmação."""
+    if not info_toml:
+        return "[dim]n/a[/dim]"  # automações de manutenção não têm lote
     p = Path(info_toml)
     if not p.exists():
         return "[red]info.toml ausente[/red]"
