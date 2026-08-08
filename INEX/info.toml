@@ -1,4 +1,7 @@
-test = 23
+# Prefixo de teste: descomente para rodar em modo TESTE (test = 1 → "TEST01-").
+# Comentado = PRODUÇÃO (sem prefixo). Incremente a cada lote de teste para não
+# colidir nomenclatura e para conseguir identificar/apagar os registros depois.
+# test = 1
 
 # Centro de custo (Passo 1). Buscado pelo código no ui-select.
 centro_custo = "0234"          # 0234 - FUNDAÇÃO CULTURAL DE ITAJAÍ
