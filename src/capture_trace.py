@@ -1,6 +1,6 @@
 """capture_trace.py — grava um trace novo dirigindo a UI real no navegador.
 
-  uv run capture_trace.py INEX/inex_trace.novo.jsonl
+  uv run python -m src.capture_trace INEX/inex_trace.novo.jsonl
 
 Por que existe: os módulos `*_api.py` montam os payloads a partir de TEMPLATES tirados de
 um trace (`src/epublica_rest.template`). O trace só tem valor se for a **traffic real do
@@ -12,7 +12,7 @@ Então a captura é assim: este script abre o navegador **visível**, já logado
 gravador ligado, e **você executa o fluxo na mão** — exatamente como o usuário faria. Ao
 terminar, volte aqui e tecle Enter: os corpos das respostas são lidos e o arquivo é escrito.
 
-Depois, SEMPRE passe o resultado pelo `slim_trace.py` antes de versionar — a captura crua
+Depois, SEMPRE passe o resultado pelo `src/slim_trace.py` antes de versionar — a captura crua
 traz listas inteiras de fornecedores e pessoas nas respostas de `listAll`.
 
 O arquivo de destino nunca é sobrescrito: se já existir, o script aborta.
@@ -63,7 +63,7 @@ def main(argv=None):
         print("Nenhuma requisição capturada — o fluxo precisa ser executado NO NAVEGADOR.")
         return 1
     print(f"Próximo passo (obrigatório antes de versionar):\n"
-          f"  uv run slim_trace.py {destino} --keep-response tiporegistro/listAll")
+          f"  uv run python -m src.slim_trace {destino} --keep-response tiporegistro/listAll")
     return 0
 
 

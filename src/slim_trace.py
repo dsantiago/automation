@@ -1,7 +1,9 @@
 """slim_trace.py — poda e anonimiza um trace de captura para poder versionar/compartilhar.
 
-  uv run slim_trace.py INEX/inex_trace.jsonl --keep-response tiporegistro/listAll
-  uv run slim_trace.py EMPENHOS/create_trace.jsonl
+  uv run python -m src.slim_trace INEX/inex_trace.jsonl --keep-response tiporegistro/listAll
+  uv run python -m src.slim_trace EMPENHOS/create_trace.jsonl
+
+(rodado como MÓDULO, não como arquivo: o `import src.*` precisa da raiz no sys.path)
 
 Os traces (`src/api.attach_capture`) são a fonte dos TEMPLATES de payload: os endpoints
 do e-Publica recebem grafos de entidade de centenas de campos, dos quais o código troca
@@ -94,7 +96,10 @@ def coletar_pessoais(no, achados: set) -> set:
     if isinstance(no, dict):
         for k, v in no.items():
             if k in CHAVES_DE_PESSOA and isinstance(v, str) and len(v.strip()) > 3:
-                achados.add(v.strip())
+                # ignora o que JÁ é placeholder: rodar a ferramenta duas vezes no mesmo
+                # arquivo acusava os próprios pseudônimos como resíduo
+                if not v.strip().startswith("ANONIMIZADO"):
+                    achados.add(v.strip())
             else:
                 coletar_pessoais(v, achados)
     elif isinstance(no, list):

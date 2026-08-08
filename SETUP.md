@@ -136,25 +136,25 @@ Peças de apoio:
 - Traces capturados: `EMPENHOS/create_trace.jsonl`, `INEX/inex_trace.jsonl`. **São
   obrigatórios** — sem eles os fluxos HTTP falham com `FileNotFoundError` logo na primeira
   chamada. Quem for rodar o projeto em outra máquina precisa recebê-los junto (regenerá-los
-  exige credenciais, o navegador e executar um fluxo de verdade — ver `capture_trace.py`).
-- `slim_trace.py` poda e anonimiza um trace recém-capturado para poder versioná-lo:
+  exige credenciais, o navegador e executar um fluxo de verdade — ver `src/capture_trace.py`).
+- `src/slim_trace.py` poda e anonimiza um trace recém-capturado para poder versioná-lo:
   descarta o que não é template, deduplica, remove os corpos de resposta que ninguém lê e
   troca CPF/CNPJ por pseudônimos estáveis. **Rode sempre depois de recapturar** — a captura
   crua traz listas inteiras de fornecedores e pessoas do município nas respostas de
   `listAll`. O `.jsonl.orig` que ele deixa é o backup cru e está no `.gitignore`.
 
-      uv run slim_trace.py INEX/inex_trace.jsonl --keep-response tiporegistro/listAll \
+      uv run python -m src.slim_trace INEX/inex_trace.jsonl --keep-response tiporegistro/listAll \
         --keep-doc 02.362.976/0001-30 --mask-text "<nome do fornecedor>"
-      uv run slim_trace.py EMPENHOS/create_trace.jsonl --keep-doc 02.362.976/0001-30
+      uv run python -m src.slim_trace EMPENHOS/create_trace.jsonl --keep-doc 02.362.976/0001-30
 
-**Receita para migrar um passo:** capturar o fluxo real com `uv run capture_trace.py
+**Receita para migrar um passo:** capturar o fluxo real com `uv run python -m src.capture_trace
 <destino>.jsonl` (abre o navegador logado com o gravador ligado — você executa o fluxo na
 mão), ler no trace a sequência de chamadas, replicá-la com httpx usando os `request_body`
 como templates, e validar com `commit=False` antes de persistir.
 
 ⚠️ A captura precisa ser do **tráfego do SPA**: os fluxos já migrados falam HTTP direto e
 não passam pelo navegador, então não há como gravar um trace novo a partir de um run
-nosso. O `capture_trace.py` recusa sobrescrever um arquivo existente, justamente para não
+nosso. O `src/capture_trace.py` recusa sobrescrever um arquivo existente, justamente para não
 destruir o trace em uso.
 
 **Soft-validation ("Atenção"):** quando uma regra pede confirmação o servidor responde
@@ -202,19 +202,20 @@ No platform-specific code is used. The only requirement is Python, uv, and the P
 
 ## Project structure
 
-Na raiz ficam só os pontos de entrada: os dois que você roda no dia a dia (`inex.py` e
-`automacao.py`) e as duas ferramentas de manutenção do trace. As automações do launcher
-são despachadas in-process pelo `automacao.py`, então moraram para `src/` junto com o
-resto — nada dentro de `src/` é executado diretamente.
+Na raiz ficam só os dois pontos de entrada: `inex.py` e `automacao.py`. Todo o resto vive
+em `src/` — as automações do launcher (despachadas in-process pelo `automacao.py`), os
+helpers e as duas ferramentas de manutenção do trace. Essas duas são rodadas à mão, mas
+**como módulo**, para que o `import src.*` enxergue a raiz:
+
+    uv run python -m src.capture_trace <destino>.jsonl
+    uv run python -m src.slim_trace <trace>.jsonl --keep-response tiporegistro/listAll
 
 ```
 Abilio/
 ├── .env                    # Credenciais (não commitado; ver .env.example)
 ├── inex.py                 # Entrypoint: fluxo INEX (menu guiado de 6 passos)
 ├── automacao.py            # Entrypoint: launcher TUI das demais automações
-├── capture_trace.py        # Ferramenta: grava um trace novo dirigindo a UI no navegador
-├── slim_trace.py           # Ferramenta: poda e anonimiza um trace para versionar
-├── src/                    # Todo o resto — nada aqui é executado direto
+├── src/                    # Todo o resto (os dois entrypoints acima são a raiz)
 │   ├── config.py           # Cfg + load_cfg(INEX/info.toml)
 │   ├── session.py          # Runner: login → JWT → browser.close() → threads
 │   ├── login.py            # Login + seleção de entidade (FCI)
@@ -234,6 +235,8 @@ Abilio/
 │   ├── extract_inex.py     # Extração de PDF — INEX e contrato
 │   ├── extract_pdf.py      # Extração de PDF — convênio
 │   ├── extract_empenho.py  # Extração de PDF — empenho
+│   ├── capture_trace.py    # Ferramenta: grava um trace dirigindo a UI no navegador
+│   ├── slim_trace.py       # Ferramenta: poda e anonimiza um trace para versionar
 │   └── steps/              # Um módulo por passo do menu do inex.py
 │       ├── solicitacao.py · inexigibilidade.py · liberar.py
 │       └── homologacao.py · contratacao.py · tudo.py
