@@ -27,7 +27,7 @@ from rich.console import Console
 from rich.table import Table
 
 from src.login import ALIAS, login
-from create_convenio import dismiss_blocking_dialogs, wait_ready as _wait_ready_impl
+from src.create_convenio import dismiss_blocking_dialogs, wait_ready as _wait_ready_impl
 from src.extract_inex import process_pdf, find_inex_pdfs
 
 console = Console()

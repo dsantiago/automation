@@ -45,25 +45,25 @@ AUTOMATIONS = {
     "1": Automation(
         # Migrada p/ HTTP direto (httpx), em paralelo — sem navegador (headless sempre).
         "Liquidação de Empenho", "cria liquidação por parcela (HTTP, paralelo)", "EMPENHOS", "EMPENHOS/info.toml",
-        "run_liquidacao", False,
+        "src.run_liquidacao", False,
         [Param("--limit", "int", "Processar quantos empenhos (0 = todos)", 0),
          Param("--workers", "int", "Quantos em paralelo (1 = sequencial)", 1)],
     ),
     "2": Automation(
         "Convênio", "cria convênios a partir dos PDFs", "EMISSOES", "EMISSOES/info.toml",
-        "create_convenio", False, [SHOW],
+        "src.create_convenio", False, [SHOW],
     ),
     "3": Automation(
         "Anexos", "anexa o plano de trabalho ao convênio", "EMISSOES", "EMISSOES/info.toml",
-        "create_anexos", False, [SHOW],
+        "src.create_anexos", False, [SHOW],
     ),
     "4": Automation(
         "Vincular Texto", "vincula Texto + PDF ao convênio", "EMISSOES", "EMISSOES/info.toml",
-        "link_texto", False, [SHOW],
+        "src.link_texto", False, [SHOW],
     ),
     "5": Automation(
         "Publicar Texto", "cria a Publicação do Texto", "EMISSOES", "EMISSOES/info.toml",
-        "publish_texto", False, [SHOW],
+        "src.publish_texto", False, [SHOW],
     ),
 }
 # INEX é isolado (fluxo guiado próprio com dependência entre passos) — roda por `uv run inex.py`,

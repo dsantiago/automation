@@ -20,7 +20,7 @@ from playwright.sync_api import sync_playwright
 from rich.console import Console
 from rich.table import Table
 
-from create_convenio import dismiss_blocking_dialogs, save_form, wait_ready
+from src.create_convenio import dismiss_blocking_dialogs, save_form, wait_ready
 from src.extract_pdf import process_pdf
 from src.login import ALIAS, login
 

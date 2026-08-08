@@ -8,7 +8,7 @@ MIGRADO PARA HTTP — ver `src/inex_api.py::criar_solicitacao`. As duas grids (i
 despesas) viraram rascunhos server-side (`draft` → `draft-update`), e as duas lupas
 (material, despesa) viraram `listAll` com match pelo código.
 """
-from create_inex import brl_input, build_descricao, complemento
+from src.create_inex import brl_input, build_descricao, complemento
 from src.inex_api import criar_solicitacao
 from src.session import console, get_emissao
 

@@ -202,37 +202,39 @@ No platform-specific code is used. The only requirement is Python, uv, and the P
 
 ## Project structure
 
-Entrypoints (com `argparse`, rodados via `uv run X.py`) ficam na raiz; os módulos
-de suporte (sem `argparse`) ficam em `src/`.
+Na raiz ficam só os pontos de entrada: os dois que você roda no dia a dia (`inex.py` e
+`automacao.py`) e as duas ferramentas de manutenção do trace. As automações do launcher
+são despachadas in-process pelo `automacao.py`, então moraram para `src/` junto com o
+resto — nada dentro de `src/` é executado diretamente.
 
 ```
 Abilio/
-├── .env                    # Credenciais (não commitado)
-├── automacao.py            # Launcher TUI das automações isoladas
+├── .env                    # Credenciais (não commitado; ver .env.example)
 ├── inex.py                 # Entrypoint: fluxo INEX (menu guiado de 6 passos)
-├── create_convenio.py      # Entrypoint: convênios (+ helpers compartilhados)
-├── create_anexos.py        # Entrypoint: anexos de convênio
-├── run_liquidacao.py       # Entrypoint: liquidação de empenho (HTTP, paralelo)
-├── create_liquidacao.py    # Legado (Playwright): só exporta helpers p/ run_liquidacao.py
-├── create_inex.py          # Entrypoint/back-end: Solicitação INEX (helpers)
-├── link_texto.py           # Entrypoint: vincular textos
-├── publish_texto.py        # Entrypoint: publicar textos
-├── capture_trace.py        # Grava um trace novo dirigindo a UI no navegador
-├── slim_trace.py           # Poda e anonimiza um trace para poder versionar
-├── src/                    # Módulos de suporte (sem argparse)
+├── automacao.py            # Entrypoint: launcher TUI das demais automações
+├── capture_trace.py        # Ferramenta: grava um trace novo dirigindo a UI no navegador
+├── slim_trace.py           # Ferramenta: poda e anonimiza um trace para versionar
+├── src/                    # Todo o resto — nada aqui é executado direto
 │   ├── config.py           # Cfg + load_cfg(INEX/info.toml)
-│   ├── ui.py               # Fachada: reexporta helpers de create_*/create_convenio
 │   ├── session.py          # Runner: login → JWT → browser.close() → threads
+│   ├── login.py            # Login + seleção de entidade (FCI)
 │   ├── api.py              # Ponte sessão Playwright → httpx (JWT) + attach_capture
 │   ├── epublica_rest.py    # Núcleo REST comum (template, Rest, confirms)
 │   ├── inex_api.py         # INEX via HTTP (os 5 passos)
 │   ├── liquidacao_api.py   # Liquidação via HTTP (wizard replay)
-│   ├── login.py            # Login + seleção de entidade (FCI)
-│   ├── extract_inex.py     # Extração de PDF — INEX
+│   ├── run_liquidacao.py   # Automação 1 do launcher (HTTP, paralelo)
+│   ├── create_convenio.py  # Automação 2 (+ helpers Playwright compartilhados)
+│   ├── create_anexos.py    # Automação 3
+│   ├── link_texto.py       # Automação 4
+│   ├── publish_texto.py    # Automação 5
+│   ├── create_liquidacao.py # Legado (Playwright): só exporta helpers
+│   ├── create_inex.py      # Helpers da Solicitação (formatação, TEXTOS…)
+│   ├── create_processo.py  # Helpers do Processo (DOCUMENTOS_EXIGIDOS, TEXTOS…)
+│   ├── ui.py               # Fachada: reexporta helpers dos módulos legados
+│   ├── extract_inex.py     # Extração de PDF — INEX e contrato
 │   ├── extract_pdf.py      # Extração de PDF — convênio
 │   ├── extract_empenho.py  # Extração de PDF — empenho
-│   ├── create_processo.py  # Back-end INEX: Processo (Inexigibilidade)
-│   └── steps/              # Um módulo por passo do menu
+│   └── steps/              # Um módulo por passo do menu do inex.py
 │       ├── solicitacao.py · inexigibilidade.py · liberar.py
 │       └── homologacao.py · contratacao.py · tudo.py
 ├── INEX/                   # Dados do fluxo INEX

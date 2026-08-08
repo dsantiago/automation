@@ -16,7 +16,7 @@ A idempotência agora é explícita: cada movimento é pulado se o `labelStatusM
 do processo já passou dele (Publicada → Abertura de Documento → Proposta de Preços →
 Julgado → Homologado).
 """
-from create_inex import brl_input, complemento
+from src.create_inex import brl_input, complemento
 from src.inex_api import homologar
 from src.session import console
 

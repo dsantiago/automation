@@ -25,9 +25,9 @@ Pipeline (replicating reference id 10474, validated end-to-end via Playwright):
 import time
 from pathlib import Path
 
-from create_convenio import dismiss_blocking_dialogs, wait_ready as _wait_ready_impl
+from src.create_convenio import dismiss_blocking_dialogs, wait_ready as _wait_ready_impl
 from src.extract_inex import find_by_code
-from create_inex import (
+from src.create_inex import (
     COMPRAS_BASE,
     INEX_DIR,
     console,

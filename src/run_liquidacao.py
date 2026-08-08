@@ -43,7 +43,7 @@ from playwright.sync_api import sync_playwright
 from rich.console import Console
 from rich.table import Table
 
-from create_liquidacao import diversos_numero_text, parcela_index
+from src.create_liquidacao import diversos_numero_text, parcela_index
 from src.api import make_client, session_from_page
 from src.extract_empenho import process_pdf
 from src.epublica_rest import load_trace, template as _template
