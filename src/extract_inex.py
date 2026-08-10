@@ -5,7 +5,6 @@ Reads INEX/solicitacoes/<pasta>/INEX *-* - EDITAL *.pdf and extracts the
 structured data needed to register each INEX in e-Publica:
 
   numero_inex   ex.: 012/2026
-  edital        ex.: 013/2026
   objeto        texto do OBJETO
   itens         tabela central (subcategoria, qtd, modalidade, valor_unit, valor_total)
   valor_total   valor do contrato, ex.: R$ 122.000,00
@@ -41,7 +40,6 @@ SOLICITACOES = Path("INEX/solicitacoes")
 NUMERO_RE = re.compile(
     r'INEXIGIBILIDADE\s+DE\s+LICITA[ÇC][ÃA]O\s+N[º°o]\s*(\d{1,4}/\d{4})', re.I
 )
-EDITAL_RE = re.compile(r'Edital\s+n[º°o]\s*(\d{1,4}/\d{4})', re.I)
 OBJETO_RE = re.compile(r'OBJETO:\s*(.*?)\n\s*Qtd\.', re.S | re.I)
 VALOR_RE = re.compile(
     r'VALOR\s+TOTAL\s+DO\s+CONTRATO:\s*R\$\s*([\d.]+,\d{2})\s*\(([^)]*)\)', re.I
@@ -108,11 +106,6 @@ def join_lines(block: str) -> str:
 
 def extract_numero(text: str) -> str | None:
     m = NUMERO_RE.search(text)
-    return m.group(1) if m else None
-
-
-def extract_edital(text: str) -> str | None:
-    m = EDITAL_RE.search(text)
     return m.group(1) if m else None
 
 
@@ -278,7 +271,6 @@ def process_pdf(path: Path) -> dict:
         "pdf_path": str(path),
         "folder": str(path.parent),
         "numero_inex": None,
-        "edital": None,
         "objeto": None,
         "contratado": None,
         "documento": None,
@@ -303,10 +295,6 @@ def process_pdf(path: Path) -> dict:
     result["numero_inex"] = extract_numero(text)
     if result["numero_inex"] is None:
         errors.append("numero_inex: no match for 'INEXIGIBILIDADE DE LICITAÇÃO Nº'")
-
-    result["edital"] = extract_edital(text)
-    if result["edital"] is None:
-        errors.append("edital: no match for 'Edital nº'")
 
     result["objeto"] = extract_objeto(text)
     if result["objeto"] is None:
@@ -561,7 +549,6 @@ def main() -> None:
         r = process_pdf(path)
         print(f"FILENAME:      {r['filename']}")
         print(f"NUMERO INEX:   {r['numero_inex']}")
-        print(f"EDITAL:        {r['edital']}")
         print(f"CONTRATADO:    {r['contratado']}")
         print(f"DOCUMENTO:     {r['documento']}")
         print(f"VALOR TOTAL:   {r['valor_total']}  ({r['valor_extenso']})")

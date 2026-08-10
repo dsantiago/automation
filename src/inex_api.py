@@ -623,6 +623,13 @@ def _set_configuracao(rest: Rest, licitacao_id, categoria_codigo: str) -> None:
     body = copy.deepcopy(template(_trace(), "POST", "processo/licitatorio/inexigibilidade/configuracao/listAll"))
     body["paramTable"] = True
     body["idHeadParentAsLong"] = licitacao_id
+    # ⚠️ O filtro real é o `searchBean.parent`, não o `idHeadParentAsLong`. Deixá-lo com
+    # o id que veio do trace (10883) faz a árvore voltar com UMA linha e nenhum code —
+    # o erro saía como "nó 04.01 não encontrado", parecendo parâmetro renomeado.
+    # Verificado trocando só esse id: com o do trace, 1 linha; com o do processo, 18.
+    parent = ((body.get("searchBean") or {}).get("searchProperties") or {}).get("parent")
+    if parent is not None:
+        parent["value"] = licitacao_id
     tree = rest.post("config_listAll", "processo/licitatorio/inexigibilidade/configuracao/listAll",
                      body).get("rows") or []
 
@@ -632,7 +639,12 @@ def _set_configuracao(rest: Rest, licitacao_id, categoria_codigo: str) -> None:
     # estourar NullPointerException. Por isso procuramos primeiro no nível raiz.
     node = next((n for n in tree if n.get("code") == _CONFIG_CATEGORIA_CODE), None)
     if node is None:
-        raise RuntimeError("Configurações: nó 04.01 (Categoria do processo) não encontrado")
+        codes = [str(n.get("code") or "") for n in tree]
+        pncp = [c for c in codes if "PNCP" in c] or codes[:5]
+        raise RuntimeError(
+            "Configurações: nó 04.01 (Categoria do processo) não encontrado — "
+            f"{len(tree)} linhas no topo; codes vistos: {pncp}"
+        )
 
     categoria = _buscar(rest, "tiporegistro", "tiporegistro", categoria_codigo,
                         grupo="CATEGORIA_PROCESSO_PNCP")
