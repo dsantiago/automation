@@ -106,6 +106,60 @@ def _search_template(resource: str, *, grupo: str | None = None) -> tuple[dict, 
     return copy.deepcopy(primeiro), False
 
 
+# Lupas: resource -> (currentPath, idTable, keyActive). É tudo que o servidor precisa
+# para saber QUAL lupa é — o resto do corpo capturado (actions, title, textNoData…) é
+# configuração da tabela do SPA, que ele ignora. Extraído do trace uma vez e verificado
+# endpoint a endpoint: mesmo termo, mesma linha escolhida, ~300 bytes no lugar de 2–27 KB.
+#
+# `currentPath` escopa a lupa à tela; sem ele, `compras/material` e `tiporegistro`
+# devolvem a listagem inteira (o material certo nem vem na página) e a escolha sai
+# errada. Já a lupa de despesa é o oposto: com `currentPath` o servidor estoura
+# NullPointerException — por isso ele é opcional, e o None ali é deliberado.
+_LUPAS: dict[str, tuple[str | None, str, str | None]] = {
+    "despesa": (
+        None,
+        "compublicacontabilidadeorcamentodespesawebDespesaTableService", "all"),
+    "compras/material": (
+        "comprassecuresolicitacaoemissaoitemmaterialmodalView",
+        "compublicacomprasmovimentoservicesolicitacaoemissaotablematerialrelacionar"
+        "SolicitacaoMaterialTableService", None),
+    "advogado": (
+        "comprassecureprocessolicitatorioinexigibilidadeCustom",
+        "compublicamultifinalitarioadvogadowebAdvogadoTableService", "all"),
+    "documentohabilitacao": (
+        "comprassecureprocessolicitatorioinexigibilidadedocumentoExigidoTable",
+        "compublicamultifinalitariodocumentohabilitacaowebDocumentoHabilitacaoTableService",
+        "all"),
+    "veiculocomunicacao": (
+        "comprassecurepublicacaoLicitacaoView",
+        "compublicamultifinalitarioveiculocomunicacaowebVeiculoComunicacaoTableService", None),
+    "veiculocomunicacaotipo": (
+        "comprassecurepublicacaoLicitacaoView",
+        "compublicamultifinalitarioveiculocomunicacaotipowebVeiculoComunicacaoTipoTableService",
+        None),
+    "tiporegistro": (
+        "comprassecureprocessolicitatorioinexigibilidadeconfiguracaoView",
+        "compublicanucleotiporegistrowebTipoRegistroTableService", None),
+}
+
+
+def _corpo_lupa(resource: str, termo: str) -> dict | None:
+    """Corpo de `{resource}/listAll` montado aqui, sem template. None se a lupa não
+    estiver mapeada — aí o chamador cai no trace."""
+    if resource not in _LUPAS:
+        return None
+    path, id_table, key_active = _LUPAS[resource]
+    body: dict = {
+        "idTable": id_table,
+        "pagination": {"count": 300},
+        "searchBean": {"searchProperties": {
+            "simple": {"value": str(termo), "keyActive": key_active}}},
+    }
+    if path:
+        body["selectBean"] = {"currentPath": path}
+    return body
+
+
 def _buscar(rest: Rest, nome: str, resource: str, termo: str, *, campo="codigo",
             grupo: str | None = None) -> dict:
     """Busca genérica de lupa: POST {resource}/listAll e match pelo CÓDIGO exato —
@@ -114,12 +168,18 @@ def _buscar(rest: Rest, nome: str, resource: str, termo: str, *, campo="codigo",
     O fallback existe porque em algumas lupas o termo casa por outra coluna e o código
     difere; é o mesmo comportamento do `lookup_search_pick` do caminho Playwright, que
     foi ajustado ao vivo depois de o match estrito quebrar o caso da despesa.
+
+    O corpo sai do `_LUPAS` quando a lupa está mapeada; as que não estão continuam vindo
+    do trace. `grupo` desempata rotas que servem a lupas diferentes (`tiporegistro`) —
+    com o corpo montado aqui ele é só filtro das linhas devolvidas.
     """
-    body, tem_busca = _search_template(resource, grupo=grupo)
-    if tem_busca:
-        body["searchBean"]["searchProperties"]["simple"]["value"] = str(termo)
-    elif body.get("pagination"):
-        body["pagination"]["count"] = 300  # sem filtro: traz tudo e escolhe aqui
+    body = _corpo_lupa(resource, termo)
+    if body is None:
+        body, tem_busca = _search_template(resource, grupo=grupo)
+        if tem_busca:
+            body["searchBean"]["searchProperties"]["simple"]["value"] = str(termo)
+        elif body.get("pagination"):
+            body["pagination"]["count"] = 300  # sem filtro: traz tudo e escolhe aqui
     rows = (rest.post(nome, f"{resource}/listAll", body) or {}).get("rows") or []
     rows = [r for r in rows if r.get("id") is not None]
     if grupo:
