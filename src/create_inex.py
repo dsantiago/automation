@@ -49,6 +49,7 @@ COMPRAS_BASE = f"https://itajai.e-publica.net/epublica/web/#/{ALIAS}/compras"
 CENTRO_CUSTO = "0234"     # 0234 - FUNDAÇÃO CULTURAL DE ITAJAÍ
 MATERIAL_CODE = "101959"  # 101959 - SERVIÇOS ARTÍSTICOS-CULTURAIS
 DESPESA_CODE = ""         # vem do INEX/info.toml via _apply_config (sem fallback mockado)
+DESPESA_CODES: list[str] = []   # idem; este caminho só sabe gravar a PRIMEIRA (ver add_despesa)
 
 # Prefixo de teste (info.toml `test = N` → "TEST0N-"). Vazio = produção.
 # Aplicado à Descrição da solicitação e ao Número da Inexigibilidade, para
@@ -406,7 +407,17 @@ def add_item(page, item: dict) -> None:
 
 def add_despesa(page, valor_total: str) -> None:
     """Inline-grid row. CRITICAL ORDER: fill Valor FIRST, then pick Despesa.
-    Any stray click on the cell collapses the row and loses the inputs."""
+    Any stray click on the cell collapses the row and loses the inputs.
+
+    UMA linha só: a validação no fim olha a primeira `tbody tr`, e a ordem crítica
+    valor→lupa não sobreviveria a um laço sem retrabalho. Múltiplas despesas existem
+    apenas no caminho HTTP (`src/inex_api.py`), que é o que o `inex.py` roda.
+    """
+    if len(DESPESA_CODES) > 1:
+        raise RuntimeError(
+            f"este caminho (Playwright) grava uma despesa só, e o info.toml tem "
+            f"{DESPESA_CODES} — use o pipeline HTTP: uv run inex.py"
+        )
     dismiss_blocking_dialogs(page)
     # + Novo (DRAFT_NEW_ROW) creates an inline editable row
     page.evaluate(
@@ -701,10 +712,15 @@ def process_inex(page, data: dict, emissao: str | None, cfg: dict, resume: bool 
 def _apply_config(cfg: dict) -> None:
     """Aplica o info.toml aos globais do módulo (necessário em cada processo
     worker, pois o multiprocessing 'spawn' reimporta com os defaults)."""
-    global CENTRO_CUSTO, MATERIAL_CODE, DESPESA_CODE, TEST_PREFIX
+    global CENTRO_CUSTO, MATERIAL_CODE, DESPESA_CODE, DESPESA_CODES, TEST_PREFIX
     CENTRO_CUSTO = cfg.get("centro_custo", CENTRO_CUSTO)
     MATERIAL_CODE = cfg.get("material", MATERIAL_CODE)
-    DESPESA_CODE = cfg.get("despesa", DESPESA_CODE)
+    # `despesas = [...]` é o formato de hoje; `despesa = "..."` continua valendo. Sem ler
+    # a chave plural, um info.toml novo deixaria DESPESA_CODE vazio e o erro sairia lá na
+    # tela, como "despesa '' não fixou na linha".
+    codigos = cfg.get("despesas") or ([cfg["despesa"]] if cfg.get("despesa") else [])
+    DESPESA_CODES = [str(d).strip() for d in codigos if str(d).strip()]
+    DESPESA_CODE = DESPESA_CODES[0] if DESPESA_CODES else DESPESA_CODE
     test = cfg.get("test")
     TEST_PREFIX = f"TEST{int(test):02d}-" if test else ""
 
@@ -814,7 +830,7 @@ def main() -> None:
         f"Encontrados [bold]{len(items)}[/bold] INEX para cadastrar "
         f"· emissão=[bold]{emissao or '(padrão do sistema)'}[/bold] "
         f"· centro=[bold]{CENTRO_CUSTO}[/bold] · material=[bold]{MATERIAL_CODE}[/bold] "
-        f"· despesa=[bold]{DESPESA_CODE}[/bold] "
+        f"· despesa(s)=[bold]{', '.join(DESPESA_CODES) or DESPESA_CODE}[/bold] "
         f"· prefixo=[bold]{TEST_PREFIX or '(produção)'}[/bold] "
         f"· workers=[bold]{workers}[/bold]\n"
     )

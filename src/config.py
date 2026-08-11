@@ -18,7 +18,8 @@ class Cfg:
     emissao: str | None = None
     centro_custo: str = "0234"
     material: str = "101959"
-    despesa: str = ""              # vem do info.toml (sem fallback mockado)
+    despesas: list[str] = field(default_factory=list)  # vem do info.toml (sem fallback mockado)
+    despesa: str = ""              # = despesas[0]; para os logs e o caminho legado
     responsavel_juridico: str = "96"
     tipo_entrega: str = "Fracionada"
     forma_pagamento: str = "A prazo"
@@ -34,6 +35,26 @@ class Cfg:
         return f"TEST{int(self.test):02d}-" if self.test else ""
 
 
+def _norm_despesas(raw: dict) -> list[str]:
+    """`despesas = ["824", "1123"]` (preferido) ou `despesa = "1050"` (legado) -> lista.
+
+    A ORDEM importa: a PRIMEIRA é a que recebe o valor total do contrato nos Passos 1, 2
+    e 5; as demais entram com R$ 0,01 — ver `inex_api._valores_despesas`.
+    """
+    plural, singular = raw.get("despesas"), raw.get("despesa")
+    if plural is not None and singular is not None:
+        raise ValueError('info.toml: use `despesas = [...]` OU `despesa = "..."`, não os dois')
+    valor = plural if plural is not None else singular
+    if valor is None:
+        return []
+    itens = [str(v).strip() for v in (valor if isinstance(valor, (list, tuple)) else [valor])]
+    itens = [v for v in itens if v]
+    # Código repetido viraria duas linhas na MESMA dotação, e a grid aceita calada.
+    if len(set(itens)) != len(itens):
+        raise ValueError(f"info.toml: despesa repetida em {itens}")
+    return itens
+
+
 def load_cfg(path: str | Path = "INEX/info.toml") -> Cfg:
     p = Path(path)
     raw: dict = {}
@@ -44,7 +65,8 @@ def load_cfg(path: str | Path = "INEX/info.toml") -> Cfg:
     c.emissao = raw.get("emissao")
     c.centro_custo = raw.get("centro_custo", c.centro_custo)
     c.material = raw.get("material", c.material)
-    c.despesa = raw.get("despesa", c.despesa)
+    c.despesas = _norm_despesas(raw) or c.despesas
+    c.despesa = c.despesas[0] if c.despesas else c.despesa
     c.responsavel_juridico = raw.get("responsavel_juridico", c.responsavel_juridico)
     c.tipo_entrega = raw.get("tipo_entrega", c.tipo_entrega)
     c.forma_pagamento = raw.get("forma_pagamento", c.forma_pagamento)

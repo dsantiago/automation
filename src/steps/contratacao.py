@@ -97,7 +97,7 @@ def process_one(page, data, cfg, dates, *, client) -> str:  # noqa: ARG001 — p
 
     console.print(
         f"  [dim]→ Contrato {numero} · {len(cfg.responsaveis)} responsáveis · "
-        f"despesa {cfg.despesa} · {dates.get('num_parcelas', 1)} parcela(s)…[/dim]"
+        f"despesa(s) {', '.join(cfg.despesas)} · {dates.get('num_parcelas', 1)} parcela(s)…[/dim]"
     )
     console.print(
         f"      [dim]emissão {emissao} · assinatura {assinatura} · "
@@ -113,7 +113,7 @@ def process_one(page, data, cfg, dates, *, client) -> str:  # noqa: ARG001 — p
         publicacao=publicacao,
         inicio_vigencia=inicio_vigencia,
         fim_vigencia=fim_vigencia,
-        despesa=cfg.despesa,
+        despesas=cfg.despesas,
         valor_total=data["valor_total"],
         responsaveis=cfg.responsaveis,
         num_parcelas=dates.get("num_parcelas", 1),

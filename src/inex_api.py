@@ -245,6 +245,47 @@ def _qtd_fmt(value) -> str:
     return f"{Decimal(str(_num(value))):,.5f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def _despesas_lista(despesas) -> list[str]:
+    """Aceita `"1050"` ou `["824", "1123"]` — as funções abaixo são API pública e uma
+    string solta (chamada ad-hoc, REPL) tem de continuar valendo."""
+    itens = [despesas] if isinstance(despesas, str) else list(despesas or [])
+    itens = [str(d).strip() for d in itens if str(d).strip()]
+    if not itens:
+        raise RuntimeError("nenhuma despesa informada (info.toml: `despesas = [...]`)")
+    return itens
+
+
+_VALOR_MINIMO_DESPESA = Decimal("0.01")
+
+
+def _valores_despesas(valor_total, n: int) -> list[float]:
+    """N linhas de despesa: a 1ª leva o VALOR TOTAL inteiro; as demais, R$ 0,01.
+
+    NÃO é rateio. O e-Publica recusa linha de despesa com 0,00, então as despesas
+    secundárias entram com o menor valor aceito, só para ficarem VINCULADAS ao processo.
+    O total da grid fica `valor_total + 0,01*(n-1)` — e é assim mesmo: verificado na
+    tela, solicitação 450/2026 gravou R$ 15.000,01 e foi LIBERADA. Os itens e as
+    parcelas seguem com o valor redondo do PDF.
+    """
+    if n < 1:
+        raise RuntimeError("é preciso ao menos uma despesa")
+    total = Decimal(str(_num(valor_total))).quantize(_VALOR_MINIMO_DESPESA)
+    return [float(total)] + [float(_VALOR_MINIMO_DESPESA)] * (n - 1)
+
+
+def _buscar_despesa(rest: Rest, nome: str, codigo: str) -> dict:
+    """A despesa da lupa, avisando no log quando o código devolvido não é o pedido.
+
+    O `_buscar` cai na 1ª linha quando nada casa exato (fallback deliberado — a lupa
+    "Despesas LOA" às vezes casa por outra coluna). Com N despesas são N chances de
+    gravar a dotação errada, e o sintoma só apareceria lá no Gerar (CMP-0003).
+    """
+    desp = _buscar(rest, nome, "despesa", codigo)
+    if str(desp.get("codigo")) != str(codigo):
+        rest.log.append({"step": nome, "aviso": f"pedi {codigo}, veio {desp.get('codigo')}"})
+    return desp
+
+
 def criar_solicitacao(
     client: EpublicaClient,
     *,
@@ -252,7 +293,7 @@ def criar_solicitacao(
     emissao: str,
     centro_custo: str,
     material: str,
-    despesa: str,
+    despesas,
     itens: list[dict],
     valor_total,
     commit: bool = False,
@@ -273,12 +314,14 @@ def criar_solicitacao(
       5  POST compras/material/listAll                    -> material (era lupa)
       6  POST .../item/material/draft-update              -> 1 linha por item
       7  POST despesa/listAll                             -> despesa (era lupa)
-      8  POST .../despesa/draft-update                    -> linha da despesa
+      8  POST .../despesa/draft-update                    -> 1 linha por despesa
       9  POST solicitacao/emissao                         -> COMMIT  {id}
      10  GET  solicitacao/emissao?id={id}                 -> movimento id + codigo
      11  PUT  solicitacao/emissao/libera/{movimento_id}   -> LIBERADA
 
     `itens`: [{"complemento": str, "quantidade": num, "valor_unit": num|str}].
+    `despesas`: código único ou lista de códigos — a 1ª leva o valor total, as demais
+    R$ 0,01 (ver `_valores_despesas`).
     `valor_total`: o "VALOR TOTAL DO CONTRATO" do PDF — é ele que vai na despesa, e não a
     soma dos itens, para não divergir do que os Passos 2 e 5 gravam.
     `commit=False` executa 1..8 (rascunhos descartáveis) e não grava nada.
@@ -342,18 +385,26 @@ def criar_solicitacao(
     # 7-8. despesa: usa o VALOR TOTAL DO CONTRATO lido do PDF — o mesmo que os Passos 2 e
     # 5 enviam. Recalcular pela soma dos itens fazia a reserva orçamentária divergir do
     # processo quando o arredondamento por item ou o parser da tabela não fechavam.
-    desp = _buscar(rest, "despesa", "despesa", despesa)
-    desp_tpl = template(recs, "POST", "solicitacao/emissao/despesa/draft-update")
-    drow = copy.deepcopy(desp_tpl["registers"][0])
-    drow.update({
-        "pojo": pojo, "despesa": desp,
-        "valorIndicado": _num(valor_total), "valorIndicado_fmt": None,
-        "uniqueID": str(uuid.uuid4()), "dirty": True, "editing": True,
-    })
-    rest.post(
-        "despesa_row", "solicitacao/emissao/despesa/draft-update",
-        {"draftTaskId": despesa_task, "registers": [drow]},
-    )
+    drow_tpl = template(recs, "POST", "solicitacao/emissao/despesa/draft-update")["registers"][0]
+    codigos = _despesas_lista(despesas)
+    for n, (codigo, valor) in enumerate(
+        zip(codigos, _valores_despesas(valor_total, len(codigos))), 1
+    ):
+        desp = _buscar_despesa(rest, f"despesa[{n}]", codigo)
+        drow = copy.deepcopy(drow_tpl)
+        drow.update({
+            "pojo": pojo, "despesa": desp,
+            "valorIndicado": valor, "valorIndicado_fmt": None,
+            "uniqueID": str(uuid.uuid4()), "dirty": True, "editing": True,
+            # A grid abre com UMA linha em branco em edição (o template do trace tem
+            # isInserting=False); da 2ª em diante a linha nasce do "+ Novo", como nos
+            # itens e nas parcelas — daí o True.
+            "isInserting": n > 1,
+        })
+        rest.post(
+            f"despesa_row[{n}]", "solicitacao/emissao/despesa/draft-update",
+            {"draftTaskId": despesa_task, "registers": [drow]},
+        )
 
     if not commit:
         return out
@@ -458,7 +509,7 @@ def criar_inexigibilidade(
     objeto: str,
     solicitacao_numero: str,
     responsavel_juridico: str,
-    despesa: str,
+    despesas,
     valor_total,
     documento_credor: str,
     documentos: list[str],
@@ -527,18 +578,27 @@ def criar_inexigibilidade(
     # 4. gera os itens a partir da solicitação
     rest.post("gerarItens", "processo/licitatorio/inexigibilidade/gerarItens", pojo)
 
-    # 5. despesa
-    desp = _buscar(rest, "despesa", "despesa", despesa)
-    drow_tpl = template(recs, "POST", "processo/licitatorio/inexigibilidade/despesas/draft-update")
-    drow = copy.deepcopy(drow_tpl["registers"][0])
-    drow.update({
-        "pojo": pojo, "despesa": desp, "valor": _num(valor_total), "valor_fmt": None,
-        "uniqueID": str(uuid.uuid4()), "dirty": True, "editing": True,
-    })
-    rest.post(
-        "despesa_row", "processo/licitatorio/inexigibilidade/despesas/draft-update",
-        {"draftTaskId": despesa_task, "registers": [drow]},
-    )
+    # 5. despesas — a 1ª com o valor total, as demais com R$ 0,01 (ver _valores_despesas).
+    # O `detalhamentoCard` vem do template e fica como está: é HTML da despesa capturada,
+    # o servidor ignora, e já era enviado assim quando havia uma despesa só.
+    drow_tpl = template(
+        recs, "POST", "processo/licitatorio/inexigibilidade/despesas/draft-update"
+    )["registers"][0]
+    codigos = _despesas_lista(despesas)
+    for n, (codigo, valor) in enumerate(
+        zip(codigos, _valores_despesas(valor_total, len(codigos))), 1
+    ):
+        desp = _buscar_despesa(rest, f"despesa[{n}]", codigo)
+        drow = copy.deepcopy(drow_tpl)
+        drow.update({
+            "pojo": pojo, "despesa": desp, "valor": valor, "valor_fmt": None,
+            "uniqueID": str(uuid.uuid4()), "dirty": True, "editing": True,
+            "isInserting": n > 1,
+        })
+        rest.post(
+            f"despesa_row[{n}]", "processo/licitatorio/inexigibilidade/despesas/draft-update",
+            {"draftTaskId": despesa_task, "registers": [drow]},
+        )
 
     if not commit:
         return out
@@ -1054,7 +1114,7 @@ def criar_contrato(
     publicacao: str,
     inicio_vigencia: str,
     fim_vigencia: str,
-    despesa: str,
+    despesas,
     valor_total,
     responsaveis: list[dict],
     num_parcelas: int = 1,
@@ -1192,17 +1252,24 @@ def criar_contrato(
         "webDraftPojo": drafts["itens"], "jsonParent": json.dumps(pojo), "values": itens,
     })
 
-    # 6. despesa
-    desp = _buscar(rest, "despesa", "despesa", despesa)
-    rest.post("onSelectDespesa", "contrato/movimento/onSelectDespesa", desp)
-    drow = copy.deepcopy(
+    # 6. despesas — a 1ª com o valor total, as demais com R$ 0,01 (ver _valores_despesas).
+    # O `onSelectDespesa` é o handler de "escolheu na lupa": na tela ele dispara uma vez
+    # por seleção, então vai dentro do laço.
+    drow_tpl = copy.deepcopy(
         template(recs, "POST", "contrato/movimento/despesas/draft-update")["registers"][0])
-    drow.update({"pojo": pojo, "despesa": desp, "valor": _num(valor_total),
-                 "valor_fmt": None, "uniqueID": str(uuid.uuid4()), "dirty": True,
-                 "editing": True})
-    rest.post("despesa_row", "contrato/movimento/despesas/draft-update",
-              {"draftTaskId": drafts["despesas"]["draftTaskId"], "registers": [drow],
-               "operationFields": [], "pojoDraftIdProperty": "despesaTaskId"})
+    codigos = _despesas_lista(despesas)
+    for n, (codigo, valor) in enumerate(
+        zip(codigos, _valores_despesas(valor_total, len(codigos))), 1
+    ):
+        desp = _buscar_despesa(rest, f"despesa[{n}]", codigo)
+        rest.post(f"onSelectDespesa[{n}]", "contrato/movimento/onSelectDespesa", desp)
+        drow = copy.deepcopy(drow_tpl)
+        drow.update({"pojo": pojo, "despesa": desp, "valor": valor,
+                     "valor_fmt": None, "uniqueID": str(uuid.uuid4()), "dirty": True,
+                     "editing": True, "isInserting": n > 1})
+        rest.post(f"despesa_row[{n}]", "contrato/movimento/despesas/draft-update",
+                  {"draftTaskId": drafts["despesas"]["draftTaskId"], "registers": [drow],
+                   "operationFields": [], "pojoDraftIdProperty": "despesaTaskId"})
 
     # 7. programação financeira (vencimento da parcela = fim da vigência)
     valor_parcela = _num(valor_total) / max(1, num_parcelas)

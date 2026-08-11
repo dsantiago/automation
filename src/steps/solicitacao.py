@@ -26,7 +26,7 @@ def process_one(page, data, cfg, dates, *, client) -> str:  # noqa: ARG001 — p
 
     console.print(
         f"  [dim]→ Solicitação · emissão {emissao} · centro {cfg.centro_custo} · "
-        f"{len(itens)} itens · despesa {cfg.despesa}…[/dim]"
+        f"{len(itens)} itens · despesa(s) {', '.join(cfg.despesas)}…[/dim]"
     )
     res = criar_solicitacao(
         client,
@@ -34,7 +34,7 @@ def process_one(page, data, cfg, dates, *, client) -> str:  # noqa: ARG001 — p
         emissao=emissao,
         centro_custo=cfg.centro_custo,
         material=cfg.material,
-        despesa=cfg.despesa,
+        despesas=cfg.despesas,
         itens=itens,
         valor_total=data["valor_total"],
         commit=True,

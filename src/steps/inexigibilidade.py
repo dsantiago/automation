@@ -53,7 +53,7 @@ def process_one(page, data, cfg, dates, *, client) -> str:  # noqa: ARG001 — p
         objeto=_objeto_text(data),
         solicitacao_numero=res["numero"],
         responsavel_juridico=cfg.responsavel_juridico,
-        despesa=cfg.despesa,
+        despesas=cfg.despesas,
         valor_total=data["valor_total"],
         documento_credor=data["documento"],
         documentos=DOCUMENTOS_EXIGIDOS,
