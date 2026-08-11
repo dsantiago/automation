@@ -524,7 +524,11 @@ def find_inex_pdfs() -> list[Path]:
         # execuções sem precisar apagar nada. Para reativar, é só remover o prefixo.
         if not folder.is_dir() or not folder.name.upper().startswith("INEX"):
             continue
-        matches = sorted(folder.glob("INEX*EDITAL*.pdf"))
+        # 'INEX 131-2026.pdf' e 'INEX 156-2026 - EDITAL 013-2026 (…).pdf' — o EDITAL no
+        # nome era convenção de um lote, não regra; exigi-lo fazia o INEX ser ignorado
+        # calado ("Nenhum INEX encontrado"). O glob é ancorado no início, então os anexos
+        # ('02.28 …', '03.01 CONTRATO … INEX 131-2026 …') continuam de fora.
+        matches = sorted(folder.glob("INEX*.pdf"))
         if matches:
             pdfs.append(matches[0])
     return pdfs
