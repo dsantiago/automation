@@ -13,7 +13,7 @@ material = "101959"            # 101959 - SERVIÇOS ARTÍSTICOS-CULTURAIS
 # A ORDEM importa: a PRIMEIRA recebe o valor total do contrato; as demais entram com
 # R$ 0,01 (o servidor recusa 0,00), só para ficarem vinculadas ao processo — o total da
 # grid fica valor + 0,01 por despesa extra. `despesa = "1050"` (singular) ainda vale.
-despesas = ["1050"]            # 1050 - 33.33033.13.392.101.2.190.0.339000
+despesas = ["1050", "824", "1123"]      # 1050 - 33.33033.13.392.101.2.190.0.339000
 
 # Edital — Responsável jurídico (advogado). Buscado pelo código na lupa.
 responsavel_juridico = "96"    # 96 - MARCELO MENDES DOLZAN
