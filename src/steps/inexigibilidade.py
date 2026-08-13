@@ -21,9 +21,12 @@ def process_one(page, data, cfg, dates, *, client) -> str:  # noqa: ARG001 — p
     rest = Rest(client, alias=client.alias, exercicio=client.exercicio)
 
     console.print("  [dim]→ Localizando solicitação liberada…[/dim]")
-    # a busca simples não casa o CNPJ pontuado — procura pelo 1º nome do contratado
+    # a busca simples não casa o CNPJ pontuado — procura por um nome do contratado.
+    # NÃO pelo primeiro: "14 BIS PRODUCOES ARTISTICAS LTDA" começa com "14", que a busca
+    # (keyActive=all) casa em código/data de meio mundo de solicitação e empurra a nossa
+    # para fora da página. O token mais longo é o mais discriminante.
     partes = (data.get("contratado") or "").split()
-    termo = partes[0] if partes else data["documento"]
+    termo = max(partes, key=len) if partes else data["documento"]
     res = buscar_solicitacao_liberada(rest, termo, data["documento"], cfg.test_prefix)
     if res is None:
         raise RuntimeError(

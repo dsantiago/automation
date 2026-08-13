@@ -249,6 +249,11 @@ def buscar_solicitacao_liberada(rest: Rest, termo: str, documento: str,
     """
     body, _ = _search_template("solicitacao")
     body["searchBean"]["searchProperties"]["simple"]["value"] = termo
+    if body.get("pagination"):
+        # o template vem com 25 por página; a busca simples casa `all` (código, data,
+        # descrição…), então um termo pouco discriminante enche a 1ª página de lixo e a
+        # solicitação recém-liberada não chega até o filtro por CNPJ abaixo.
+        body["pagination"]["count"] = 300
     rows = (rest.post("buscar_solicitacao", "solicitacao/listAll", body) or {}).get("rows") or []
     liberadas = [
         r for r in rows
