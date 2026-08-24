@@ -17,7 +17,7 @@ Pipeline (replicating reference id 10474, validated end-to-end via Playwright):
     Itens             — Gerar Itens a partir da Solicitação liberada.
     Despesas          — Despesa (código do info.toml) + valor (reusa create_inex.add_despesa).
   Dados Complementares: Documentos Exigidos (9 fixos), Participantes (CNPJ do PDF),
-                        Textos (10, com upload), Configurações (04.01 = 8 Serviços).
+                        Textos (11, com upload), Configurações (04.01 = 8 Serviços).
   Movimentos:           Liberar (Atenção c/ N checkboxes), Publicar (Tipo 9, Veículo
                         10, URL do toml).
 """
@@ -77,8 +77,14 @@ TEXTOS = [
     ("02.30", "COMPROVAÇÃO DE HABILITAÇÃO", "inex"),
     ("02.31", "JUSTIFICATIVA DE PREÇO", "globais"),
     ("02.32", "AUTORIZAÇÃO DA AUTORIDADE COMPETENTE", "globais"),
+    ("02.33", "COMPROVANTE DE PUBLICAÇÃO", "inex"),
     ("02.34", "JUSTIFICATIVA DA INEX", "globais"),
 ]
+
+# Textos que só entram se o PDF estiver na pasta do INEX. 02.33 (comprovante de
+# publicação) nem sempre chega junto do lote — faltar não é motivo para derrubar o
+# INEX inteiro, mas some calado se não avisar, então resolve_textos() loga o pulo.
+TEXTOS_OPCIONAIS = {"02.33"}
 
 # Overridden by INFO.toml via process_compra()
 RESPONSAVEL_JURIDICO = "96"
@@ -435,8 +441,9 @@ def _confirm_atencao_all(page, *, timeout_s: float = 12) -> bool:
 # File resolution for Textos uploads
 # ---------------------------------------------------------------------------
 
-def _resolve_file(code, source, data) -> Path:
-    """O PDF do texto <code> é o que começa com o código, na pasta indicada."""
+def _resolve_file(code, source, data, *, required=True) -> Path | None:
+    """O PDF do texto <code> é o que começa com o código, na pasta indicada.
+    `required=False` devolve None em vez de estourar quando o arquivo não está lá."""
     if source == "pdf":
         return Path(data["pdf_path"])
     if source == "globais":
@@ -448,8 +455,29 @@ def _resolve_file(code, source, data) -> Path:
 
     fpath = find_by_code(folder, code)
     if not fpath:
+        if not required:
+            return None
         raise RuntimeError(f"Texto {code}: nenhum '{code} *.pdf' em {folder}")
     return fpath
+
+
+def resolve_textos(data) -> list[tuple[str, str, Path]]:
+    """(código, nome, arquivo) de cada texto a subir — a lista que os dois caminhos
+    (HTTP e Playwright) percorrem. Texto de TEXTOS_OPCIONAIS sem PDF na pasta sai da
+    lista com um aviso; os obrigatórios continuam estourando em _resolve_file."""
+    out: list[tuple[str, str, Path]] = []
+    for code, nome_spec, source in TEXTOS:
+        nome = nome_spec(data) if callable(nome_spec) else nome_spec
+        opcional = code in TEXTOS_OPCIONAIS
+        fpath = _resolve_file(code, source, data, required=not opcional)
+        if fpath is None:
+            console.print(
+                f"  [yellow]  ⚠ texto {code} ({nome}): nenhum '{code} *.pdf' em "
+                f"{data['folder']} — seguindo sem ele[/yellow]"
+            )
+            continue
+        out.append((code, nome, fpath))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -858,9 +886,7 @@ def textos(page, rid, data):
     )
     if not texto_parent:
         raise RuntimeError("Textos: não consegui obter o parent da textosTable")
-    for code, nome_spec, source in TEXTOS:
-        nome = nome_spec(data) if callable(nome_spec) else nome_spec
-        fpath = _resolve_file(code, source, data)
+    for code, nome, fpath in resolve_textos(data):
         console.print(f"       [dim]· texto {code} → {fpath.name}[/dim]")
         _add_texto(page, texto_parent, code, nome, fpath)
 
@@ -872,7 +898,7 @@ def configuracoes(page, rid):
     _wait_url(page, "configuracaoTable")
     wait_ready(page)
     # A árvore de parâmetros (39 linhas) carrega via XHR DEPOIS da navegação; sob
-    # carga (logo após os 10 uploads de Textos) demora >2s. O check único após um
+    # carga (logo após os 11 uploads de Textos) demora >2s. O check único após um
     # wait fixo dava NO_ROW → falha "linha 04.01 não encontrada". Agora faz POLL
     # até a linha 04.01 + o ícone de editar renderizarem.
     marker_js = """() => {
@@ -1059,7 +1085,7 @@ def process_compra(page, data, cfg, emissao, test_prefix, solic_numero):
     console.print("  [dim]→ Participantes credenciados (CNPJ)…[/dim]")
     participantes(page, rid, data["documento"])
 
-    console.print(f"  [dim]→ Textos ({len(TEXTOS)} uploads)…[/dim]")
+    console.print(f"  [dim]→ Textos (até {len(TEXTOS)} uploads)…[/dim]")
     textos(page, rid, data)
 
     console.print("  [dim]→ Configurações (04.01 = 8 Serviços)…[/dim]")

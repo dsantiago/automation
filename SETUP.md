@@ -178,6 +178,7 @@ código que faz o de-para com o e-Publica (`find_by_code`):
 | `INEX 041-2026 - EDITAL ….pdf` | 02.06.05 (é o PDF do próprio INEX — **sem** código no nome; é por ele que a pasta é descoberta) |
 | `02.28 JUSTIFICATIVA FORNECEDOR ….pdf` | 02.28 |
 | `02.30 COMPROVAÇÃO DE HABILITAÇÃO ….pdf` | 02.30 |
+| `02.33 COMPROVANTE DE PUBLICAÇÃO ….pdf` | 02.33 (**opcional** — faltando, o INEX segue sem ele, com aviso no log) |
 | `03.01 CONTRATO ….pdf` | 03.01 (contrato, Passo 5) |
 
 Os textos comuns a todo o lote ficam em `INEX/globais/`, com a mesma regra (`02.09 …`,

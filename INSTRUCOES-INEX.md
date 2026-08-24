@@ -49,6 +49,7 @@ Texto (Fixo) - Puxar pela coluna tipo:
 02.30
 02.31
 02.32
+02.33 (opcional: só entra se houver '02.33 *.pdf' na pasta do INEX)
 02.34
 
 Campo nome repete o texto

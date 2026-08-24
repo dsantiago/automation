@@ -7,9 +7,8 @@ uploads por file-chooser e o poll da árvore de 39 linhas das Configurações.
 """
 from src.create_processo import (
     DOCUMENTOS_EXIGIDOS,
-    TEXTOS,
     _objeto_text,
-    _resolve_file,
+    resolve_textos,
 )
 from src.inex_api import buscar_solicitacao_liberada, criar_inexigibilidade
 from src.epublica_rest import Rest
@@ -40,10 +39,7 @@ def process_one(page, data, cfg, dates, *, client) -> str:  # noqa: ARG001 — p
             f"{cfg.test_prefix or '∅'} — usando a LIBERADA mais recente do CNPJ)[/yellow]"
         )
 
-    textos = [
-        (code, nome(data) if callable(nome) else nome, _resolve_file(code, source, data))
-        for code, nome, source in TEXTOS
-    ]
+    textos = resolve_textos(data)
 
     console.print(
         f"  [dim]→ Inexigibilidade INEX-{data['numero_inex']} · emissão {emissao} · "
