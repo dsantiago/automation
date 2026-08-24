@@ -7,16 +7,21 @@ mostra um painel de confirmação e roda o passo sobre os INEX de INEX/solicitac
 Os passos são independentes — cada um localiza no sistema os artefatos do passo
 anterior por chaves determinísticas.
 
-  1 Solicitação      cria + libera a solicitação
-  2 Inexigibilidade  cria o processo (documentos, participante, textos, configurações)
-  3 Liberar Inex     libera o processo
-  4 Homologação      publica + envelopes + julgar + adjudicar
-  5 Contratação      contrato + texto + publicação
-  6 Tudo             1→5 por INEX
+  1 Fornecedor       cadastra o credor + habilitações (pasta CNDs)
+  2 Solicitação      cria + libera a solicitação
+  3 Inexigibilidade  cria o processo (documentos, participante, textos, configurações)
+  4 Liberar Inex     libera o processo
+  5 Homologação      publica + envelopes + julgar + adjudicar
+  6 Contratação      contrato + texto + publicação
 
-Os 5 passos rodam por **HTTP direto** (`src/inex_api.py`); o navegador só faz o login.
-Por isso `--workers N` distribui os INEX entre N threads — inclusive no Passo 6, em que
-cada worker leva um INEX inteiro.
+A escolha aceita **um passo** (`4`) ou uma **sequência contígua** (`1-6`, `2,3,4`), que
+roda os passos em ordem por INEX. Não dá para pular etapa: cada passo procura no sistema
+o que o anterior criou, então buraco no meio é recusado no menu (ver `parse_escolha`).
+O antigo "Passo 6 — Tudo" virou simplesmente o intervalo `1-6`.
+
+Todos os passos rodam por **HTTP direto** (`src/inex_api.py`, `src/fornecedor_api.py`);
+o navegador só faz o login. Por isso `--workers N` distribui os INEX entre N threads —
+inclusive numa sequência, em que cada worker leva um INEX inteiro.
 """
 import argparse
 import re
@@ -29,10 +34,25 @@ from rich.panel import Panel
 from rich.prompt import Confirm, IntPrompt, Prompt
 from rich.table import Table
 
-from src.extract_inex import find_inex_pdfs, process_pdf
+from src.extract_inex import find_contrato_pdf, find_inex_pdfs, process_contrato, process_pdf
 from src.config import load_cfg
-from src.session import DATAS_CONTRATO, DATAS_INEX, DATAS_VIGENCIA, FUTURO_OK, run_step
-from src.steps import contratacao, homologacao, inexigibilidade, liberar, solicitacao, tudo
+from src.session import (
+    DATAS_CONTRATO,
+    DATAS_INEX,
+    DATAS_VIGENCIA,
+    FUTURO_OK,
+    mais_um_ano,
+    run_step,
+)
+from src.steps import (
+    contratacao,
+    fornecedor,
+    homologacao,
+    inexigibilidade,
+    liberar,
+    sequencia,
+    solicitacao,
+)
 
 console = Console()
 
@@ -44,17 +64,13 @@ console = Console()
 Step = namedtuple("Step", "label module dates batch desc")
 
 STEPS = {
-    "1": Step("Solicitação", solicitacao, ["emissao_inex"], True, "cria e libera a solicitação"),
-    "2": Step("Inexigibilidade", inexigibilidade, ["emissao_inex"], True, "cria o processo (sem liberar)"),
-    "3": Step("Liberar Inex", liberar, [], True, "libera o processo (lento)"),
-    "4": Step("Homologação", homologacao, ["assinatura_inex", "publicacao_inex"], True, "publica + envelope + julgar + adjudicar"),
-    "5": Step("Contratação", contratacao, [*DATAS_CONTRATO, *DATAS_VIGENCIA], True, "contratar (wizard 5 etapas)"),
+    "1": Step("Fornecedor", fornecedor, [], True, "cadastra o credor + habilitações (pasta CNDs)"),
+    "2": Step("Solicitação", solicitacao, ["emissao_inex"], True, "cria e libera a solicitação"),
+    "3": Step("Inexigibilidade", inexigibilidade, ["emissao_inex"], True, "cria o processo (sem liberar)"),
+    "4": Step("Liberar Inex", liberar, [], True, "libera o processo (lento)"),
+    "5": Step("Homologação", homologacao, ["assinatura_inex", "publicacao_inex"], True, "publica + envelope + julgar + adjudicar"),
+    "6": Step("Contratação", contratacao, [*DATAS_CONTRATO, *DATAS_VIGENCIA], True, "contratar (wizard 5 etapas)"),
 }
-
-# Passo 6 — Tudo: pergunta as 8 datas do modelo; cada passo pega as suas.
-# batch=True: com tudo em HTTP, cada worker leva um INEX inteiro (1→5).
-STEPS["6"] = Step("Tudo (1→5)", tudo, [*DATAS_INEX, *DATAS_CONTRATO, *DATAS_VIGENCIA],
-                  True, "roda todos os passos por INEX")
 
 
 def banner():
@@ -66,6 +82,69 @@ def banner():
             box=box.ROUNDED,
             padding=(0, 2),
         )
+    )
+
+
+def parse_escolha(texto: str, validos: list[str]) -> tuple[list[str], str | None]:
+    """'4' | '2-4' | '2,3,4' → ['2','3','4']. Devolve (passos, erro).
+
+    Os passos são elos de uma corrente: cada um localiza no e-Publica o artefato do
+    anterior (a solicitação LIBERADA, o processo pelo número). Rodar 2 e 4 sem o 3 faria
+    o 4 procurar um processo que ninguém liberou — então buraco no meio é recusado aqui,
+    com a mensagem dizendo qual passo falta, em vez de estourar lá na frente.
+
+    O começo é livre: `4-6` é legítimo (retomar um lote que parou na liberação).
+    """
+    bruto = re.sub(r"\s+", "", texto or "")
+    if not bruto:
+        return [], "escolha vazia"
+
+    if "-" in bruto:
+        pontas = bruto.split("-")
+        if len(pontas) != 2 or not all(p in validos for p in pontas):
+            return [], f"intervalo inválido: {texto!r} — use algo como 2-4"
+        ini, fim = int(pontas[0]), int(pontas[1])
+        if ini > fim:
+            return [], f"o intervalo {texto!r} está invertido — use {fim}-{ini}"
+        return [str(n) for n in range(ini, fim + 1)], None
+
+    partes = bruto.split(",")
+    invalidos = [p for p in partes if p not in validos]
+    if invalidos:
+        return [], f"passo inexistente: {', '.join(invalidos)}"
+
+    numeros = sorted({int(p) for p in partes})
+    faltando = [n for n in range(numeros[0], numeros[-1] + 1) if n not in numeros]
+    if faltando:
+        nomes = ", ".join(f"{n} {STEPS[str(n)].label}" for n in faltando)
+        return [], (f"não dá para pular etapa: falta {nomes}. Os passos são sequenciais "
+                    f"— cada um procura no sistema o que o anterior criou")
+    return [str(n) for n in numeros], None
+
+
+def montar_plano(chaves: list[str]) -> Step:
+    """Um Step só, representando a escolha — seja ela um passo ou um intervalo.
+
+    Assim o resto do fluxo (datas, parcelas, resumo, runner) não precisa saber se o
+    usuário pediu um passo ou seis.
+    """
+    if len(chaves) == 1:
+        return STEPS[chaves[0]]
+
+    passos = [(f"{k} · {STEPS[k].label}", STEPS[k].module) for k in chaves]
+    titulo = f"{chaves[0]}→{chaves[-1]}"
+    # União ORDENADA das datas de cada passo: a ordem das perguntas segue a ordem de
+    # execução, e o dedup evita perguntar `emissao_inex` duas vezes (Solicitação e
+    # Inexigibilidade usam a mesma).
+    datas: list[str] = []
+    for k in chaves:
+        datas.extend(c for c in STEPS[k].dates if c not in datas)
+    return Step(
+        label=f"Passos {titulo}",
+        module=sequencia.montar(passos, titulo),
+        dates=datas,
+        batch=all(STEPS[k].batch for k in chaves),
+        desc=" → ".join(STEPS[k].label for k in chaves),
     )
 
 
@@ -81,6 +160,11 @@ def render_menu():
         t.add_row(k, label, desc)
     t.add_row("[bold red]0[/bold red]", "[dim]Sair[/dim]", "")
     console.print(t)
+    console.print(
+        "  [dim]Um passo ([/dim][cyan]4[/cyan][dim]) ou uma sequência contígua "
+        "([/dim][cyan]1-6[/cyan][dim], [/dim][cyan]2,3,4[/cyan][dim]) — "
+        "sem pular etapa.[/dim]"
+    )
 
 
 # Uma data por ATO. Cada uma pode ser obtida do selo gov.br do PDF do próprio ato ou
@@ -96,9 +180,19 @@ _FONTES_AUTO = {
     "fim_vigencia": "= início da vigência + 1 ano",
 }
 
-# As que dependem do PDF do INEX — as únicas cujo valor já é conhecido antes de rodar
-# (o PDF do contrato só é lido dentro do Passo 5).
+# No painel a data já vai ao lado, então a fonte pode vir mais curta que no prompt —
+# lá "mais recente" é o que explica os DOIS selos do contrato (fornecedor + FCI).
+_FONTES_CURTAS = {c: "selo do PDF do contrato" for c in DATAS_CONTRATO}
+
+# As que dependem do PDF do INEX — já vêm resolvidas no `items` (process_pdf roda na
+# abertura do menu), então o painel mostra o valor direto.
 _DO_PDF_INEX = ("emissao_inex", "assinatura_inex", "publicacao_inex")
+
+# As do contrato saem de OUTRO PDF, que o Passo 5 só lê quando roda. Para o painel não
+# mostrar a regra onde já dá para mostrar o valor, ele faz uma pré-leitura — mas ler o
+# selo custa ~0,5s por pasta, e num lote grande isso trava a confirmação. Acima deste
+# número o resumo volta a exibir a regra.
+MAX_PRELEITURA_CONTRATOS = 30
 
 
 def _ask_date(campo: str) -> str | None:
@@ -169,12 +263,51 @@ def resolve_workers(args, st, n_items):
     return max(1, workers)
 
 
-def _origem_data(campo, items, dates) -> str:
+def _preler_contratos(items) -> list:
+    """Data de assinatura do contrato de cada INEX (selo gov.br mais recente do PDF),
+    ou None onde não der para ler. Só para o painel — o Passo 5 relê na hora de usar,
+    então uma falha aqui não pode derrubar o menu."""
+    assinaturas = []
+    for d in items:
+        try:
+            pdf = find_contrato_pdf(d["folder"])
+            assinaturas.append(process_contrato(pdf).get("assinatura") if pdf else None)
+        except Exception:  # noqa: BLE001 — PDF só-imagem, sem selo, ilegível…
+            assinaturas.append(None)
+    return assinaturas
+
+
+def _resumo_contrato(items, dates) -> dict:
+    """{campo: valor} das datas que saem do PDF do contrato, para o painel. Dict vazio
+    = não deu para resolver (lote grande, PDF faltando ou sem data), e o painel cai de
+    volta na regra. Espelha `get_data_contrato`/`get_vigencia` de src/session.py: as
+    três do contrato são a assinatura, o início da vigência é ela (ou o digitado) e o
+    fim é o início + 1 ano."""
+    if not items or len(items) > MAX_PRELEITURA_CONTRATOS:
+        return {}
+    with console.status("[dim]lendo o selo dos PDFs de contrato…[/dim]"):
+        assinaturas = _preler_contratos(items)
+    if any(a is None for a in assinaturas):
+        return {}
+    unicas = set(assinaturas)
+    assinatura = unicas.pop() if len(unicas) == 1 else "varia por INEX"
+    inicio = dates.get("inicio_vigencia") or assinatura
+    fim = mais_um_ano(inicio) if inicio != "varia por INEX" else inicio
+    return {
+        "emissao_contrato": assinatura,
+        "assinatura_contrato": assinatura,
+        "publicacao_contrato": assinatura,
+        "inicio_vigencia": inicio,
+        "fim_vigencia": fim,
+    }
+
+
+def _origem_data(campo, items, dates, contrato) -> str:
     """Como esta data será resolvida, para o painel de confirmação.
 
-    Três casos: digitada (mostra o valor), lida do PDF do INEX (o valor JÁ foi extraído,
-    então mostra), ou dependente do PDF do contrato / derivada — essas só são resolvidas
-    dentro do Passo 5, por INEX, então mostra a regra.
+    Ordem: digitada (mostra o valor), lida do PDF do INEX (já veio no `items`), lida do
+    PDF do contrato (`contrato`, pré-lido por `_resumo_contrato`) e, se nada disso deu,
+    a regra — que é como o Passo 5 vai resolvê-la na hora de rodar.
     """
     if campo in dates:
         return str(dates[campo])
@@ -182,6 +315,9 @@ def _origem_data(campo, items, dates) -> str:
         valores = {d["emissao"] for d in items}
         valor = valores.pop() if len(valores) == 1 else "varia por INEX"
         return f"{valor}  [dim](selo do PDF do INEX)[/dim]"
+    if campo in contrato:
+        fonte = _FONTES_CURTAS.get(campo, _FONTES_AUTO[campo])
+        return f"{contrato[campo]}  [dim]({fonte})[/dim]"
     return f"[dim]{_FONTES_AUTO[campo]}[/dim]"
 
 
@@ -192,10 +328,19 @@ def show_summary(st, items, dates, cfg, workers):
     linhas = [f"[bold]Passo[/bold]    {st.label} — [dim]{st.desc}[/dim]",
               f"[bold]INEX[/bold]     {len(items)}  [dim]({nums})[/dim]"]
 
+    # As do contrato só valem a pré-leitura se o passo escolhido as usa (1–4 não usam).
+    contrato = (
+        _resumo_contrato(items, dates)
+        if any(c in st.dates for c in (*DATAS_CONTRATO, *DATAS_VIGENCIA))
+        else {}
+    )
+
     # Uma linha por data — são até 8, e enfileiradas numa linha só nada se lê.
     rotulo = "[bold]Datas[/bold]   "
     for campo in st.dates:
-        linhas.append(f"{rotulo} [cyan]{campo:21}[/cyan]{_origem_data(campo, items, dates)}")
+        linhas.append(
+            f"{rotulo} [cyan]{campo:21}[/cyan]{_origem_data(campo, items, dates, contrato)}"
+        )
         rotulo = "        "  # só a 1ª linha do bloco leva o rótulo
     if "num_parcelas" in dates:
         linhas.append(f"[bold]Parcelas[/bold] {dates['num_parcelas']}")
@@ -266,17 +411,23 @@ def main(argv=None):
     while True:
         console.print()
         render_menu()
-        choice = Prompt.ask(
-            "[bold]Escolha[/bold]", choices=list(STEPS) + ["0"], default="0", show_choices=False
-        )
-        if choice == "0":
+        choice = Prompt.ask("[bold]Escolha[/bold]", default="0", show_default=False)
+        if re.sub(r"\s+", "", choice or "") in ("0", ""):
             console.print("[dim]Até logo.[/dim]")
             return
 
-        st = STEPS[choice]
-        if getattr(st.module, "STUB", False):
-            console.print(f"[yellow]⚠ {st.label}: ainda não implementado.[/yellow]")
+        chaves, erro = parse_escolha(choice, list(STEPS))
+        if erro:
+            console.print(f"  [red]{erro}[/red]")
             continue
+
+        stubs = [k for k in chaves if getattr(STEPS[k].module, "STUB", False)]
+        if stubs:
+            nomes = ", ".join(STEPS[k].label for k in stubs)
+            console.print(f"[yellow]⚠ {nomes}: ainda não implementado.[/yellow]")
+            continue
+
+        st = montar_plano(chaves)
 
         dates = prompt_dates(st.dates)
         if getattr(st.module, "ASK_PARCELAS", False):
