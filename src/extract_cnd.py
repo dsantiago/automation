@@ -47,6 +47,23 @@ SO_RELATA = ("90343", "90580")
 
 DATA = r"(\d{2}/\d{2}/\d{4})"
 
+MESES = {
+    "janeiro": "01", "fevereiro": "02", "março": "03", "abril": "04",
+    "maio": "05", "junho": "06", "julho": "07", "agosto": "08",
+    "setembro": "09", "outubro": "10", "novembro": "11", "dezembro": "12",
+}
+
+
+def _data_por_extenso(texto: str) -> str | None:
+    """'Peabiru, 14 de julho de 2026.' → '14/07/2026'. Fallback para prefeituras que só
+    datam a certidão por extenso, sem rótulo 'emissão' nenhum. Roda sobre o texto ORIGINAL
+    (com espaço), não o espremido — a vírgula/espaço em volta de 'de' é o que ancora o mês."""
+    m = re.search(r"(\d{1,2})\s*de\s*([a-zç]+)\s*de\s*(\d{4})", texto, re.I)
+    if not m:
+        return None
+    mes = MESES.get(m[2].lower())
+    return f"{int(m[1]):02d}/{mes}/{m[3]}" if mes else None
+
 
 @dataclass
 class Habilitacao:
@@ -126,9 +143,13 @@ def _federal(_t: str, s: str) -> Habilitacao:
 
 
 def _municipal(t: str, s: str) -> Habilitacao:
-    """90375 — CND municipal. Muda de prefeitura para prefeitura; três layouts vistos:
+    """90375 — CND municipal. Muda de prefeitura para prefeitura; layouts vistos:
     Balneário Camboriú e Mendes/RJ rotulados, Itajaí em tabela (rótulos numa linha e
-    valores na seguinte, posicionais)."""
+    valores na seguinte, posicionais), e um genérico (Peabiru/PR, Belo Horizonte/MG)
+    que busca cada campo separado em vez de um regex único por prefeitura: número =
+    sequência que vem depois de "certidão"/"documento", emissão e validade por rótulo
+    (emissão por extenso quando a prefeitura não rotula, tipo 'Peabiru, 14 de julho de
+    2026.')."""
     # (a) e (b) — rotulados
     rotulado = [
         # Balneário Camboriú: "Número: 2024610483/2026" … "tem validade até 23/09/2026."
@@ -150,6 +171,15 @@ def _municipal(t: str, s: str) -> Habilitacao:
             if m:
                 return Habilitacao("90375", numero=m.group(1), emissao=m.group(2),
                                    validade=m.group(3))
+
+    # (d) genérico — campo por campo, para prefeituras sem layout mapeado ainda
+    numero = _primeiro([r"(?:CERTID[ÃA]O|DOCUMENTO)[^\d]{0,60}?N[º°O]:?(\d[\d./-]*)"], s)
+    emissao = _primeiro([rf"EMISS[ÃA]O[^\d]{{0,15}}{DATA}"], s) or (_data_por_extenso(t),)
+    validade = _primeiro([rf"(?:VALIDADE|PRAZO)[^\d]{{0,15}}{DATA}"], s)
+    if numero and emissao[0]:
+        return Habilitacao("90375", numero=numero[0], emissao=emissao[0],
+                           validade=validade[0] if validade else None)
+
     return Habilitacao("90375", erro="layout municipal não reconhecido")
 
 
