@@ -28,6 +28,7 @@ e NÃO chama o passo 12 (wizard/save). Nada persiste de verdade sem o commit.
 from __future__ import annotations
 
 import copy
+import json
 from decimal import Decimal
 from pathlib import Path
 
